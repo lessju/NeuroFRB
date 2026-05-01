@@ -1,0 +1,46 @@
+"""neurofrb_sdg: spike-based FRB dedispersion algorithms.
+
+Provides three SNN dedispersion algorithms for comparison:
+    - Taylor tree (taylor.py)
+    - FDMT (fdmt.py)
+    - SDG: Sparse Delay-line Graph (sdg.py) — the new SNN-optimal algorithm
+Plus reference utilities (reference.py) and synthetic data (synthetic.py).
+"""
+
+from .instrument import (
+    Instrument,
+    K_DM,
+    channel_delays_samples,
+    heimdall_dm_grid,
+    integer_delta_dm_grid,
+)
+from .synthetic import make_filterbank, inject_frb
+from .encoders import (
+    delta_encode,
+    graded_encode,
+    multi_threshold_encode,
+    multi_rate_encode,
+    combined_multi_feature_encode,
+)
+from .reference import (
+    direct_dedisperse,
+    direct_dedisperse_grid,
+    boxcar_matched_filter,
+    boxcar_matched_filter_dm_scaled,
+    measure_noise_sigma,
+    detection_significance,
+)
+from .taylor import TaylorPlan, run_taylor
+from .fdmt import FDMTPlan, run_fdmt
+from .sdg import SDGPlan, run_sdg, make_log_dm_grid, make_uniform_dm_grid, make_cluster_partition
+from .sdg_gated import GatedSDGPlan, build_gated_plan, run_gated_sdg
+from .sigproc import SigprocHeader, SigprocReader, read_sigproc_header
+from .streaming import (
+    Candidate,
+    StreamingPipelineConfig,
+    process_filterbank_stream,
+    write_candidates_cand_format,
+    read_candidates_cand_format,
+)
+
+__version__ = "0.1.0"

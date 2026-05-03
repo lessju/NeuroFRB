@@ -158,10 +158,7 @@ class SDGPlan:
         instr = self.instrument
         bf = self.branching_factor
 
-        # Vectorised: compute all per-channel delays for all trial DMs at once.
-        # Previously this called channel_delays_samples() in a Python loop over
-        # n_dms, which itself looped over n_chan — O(n_dms * n_chan) Python
-        # iterations. Now a single broadcasting operation.
+        # Compute all per-channel delays for all trial DMs at once.
         c_arr = np.arange(instr.n_chan)
         freqs = instr.f_top_mhz - (c_arr + 0.5) * instr.delta_f  # (n_chan,)
         from .instrument import K_DM

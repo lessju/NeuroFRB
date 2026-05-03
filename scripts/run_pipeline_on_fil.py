@@ -64,16 +64,16 @@ def build_dm_grid(args, instr):
         dms = sorted({c.dm for c in cands})
         return np.array(dms)
     # return integer_delta_dm_grid(max_dm=args.max_dm, instrument=instr)
-    return heimdall_dm_grid(max_dm=args.max_dm, dm_tol=1.3, instrument=instr)
+    return heimdall_dm_grid(max_dm=args.max_dm, dm_tol=1.1, instrument=instr)
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--input_fil", default=r'C:\Users\aless\Desktop\CUT_A_110_inj_13_processed.fil')
-    parser.add_argument("--output_cand", default='output_cand')
-    parser.add_argument("--max-dm", type=float, default=1000.0)
-    parser.add_argument("--threshold", type=float, default=6.0)
+    parser.add_argument("--output_cand_dm_1000", default='results/filterbank_run/output_cand_dm_1000')
+    parser.add_argument("--max-dm", type=float, default=3000.0)
+    parser.add_argument("--threshold", type=float, default=10.0)
     parser.add_argument("--encoder-thr", type=float, default=1.0)
-    parser.add_argument("--chunk-samples", type=int, default=65536)
+    parser.add_argument("--chunk-samples", type=int, default=131072)
     parser.add_argument("--cluster-size", type=int, default=4)
     parser.add_argument("--branching-factor", type=int, default=8)
     parser.add_argument("--boxcar-smearing", type=float, default=0.1)
@@ -127,9 +127,12 @@ def main():
         chunk_samples=args.chunk_samples,
         encoder_threshold=args.encoder_thr,
         detection_threshold=args.threshold,
+        boxcar_widths_base=(1, 2, 4, 8, 16, 32, 64, 128, 256, 512),
         boxcar_smearing_factor=args.boxcar_smearing,
         cluster_size=args.cluster_size,
-        branching_factor=args.branching_factor
+        branching_factor=args.branching_factor,
+        dm_cluster_radius=128,
+        t_cluster_radius=2048
     )
     print(f"  SDG plan: {config.sdg_plan.total_neurons()} neurons, "
             f"{config.sdg_plan.total_synapses()} synapses "

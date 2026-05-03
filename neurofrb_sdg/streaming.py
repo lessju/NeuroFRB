@@ -54,6 +54,8 @@ class StreamingPipelineConfig:
     detection_threshold: float = 6.0
     boxcar_widths_base: tuple = (1, 2, 4, 8)
     boxcar_smearing_factor: float = 0.1
+    dm_cluster_radius: int = 30,
+    t_cluster_radius: int = 8,
     cluster_size: int = 4
     branching_factor: int = 4
     sdg_plan: SDGPlan | None = field(default=None)
@@ -66,7 +68,7 @@ class StreamingPipelineConfig:
                 self.instrument.n_chan, self.cluster_size, balanced=True,
             )
             self.sdg_plan = SDGPlan(self.instrument, self.dm_grid,
-                                     cluster_partition=partition,
+                                    cluster_partition=partition,
                                     branching_factor=self.branching_factor)
         # Maximum dispersive sweep across the band (defines required overlap)
         max_dm = float(self.dm_grid.max())
@@ -125,14 +127,17 @@ def _detect_candidates_in_plane(
             continue
         if t < lo or t >= hi:
             continue
+
         # Define cluster bounding box
         kk_lo = max(0, k - dm_cluster_radius)
         kk_hi = min(n_dm, k + dm_cluster_radius + 1)
         tt_lo = max(0, t - t_cluster_radius)
         tt_hi = min(n_t, t + t_cluster_radius + 1)
+
         # Count members (above-threshold cells in cluster, not yet suppressed)
         cluster_mask = above[kk_lo:kk_hi, tt_lo:tt_hi] & ~suppressed[kk_lo:kk_hi, tt_lo:tt_hi]
         members = int(cluster_mask.sum())
+
         # Find first/last sample in cluster
         cluster_t_indices = np.where(cluster_mask.any(axis=0))[0]
         if len(cluster_t_indices) > 0:
@@ -156,6 +161,7 @@ def _detect_candidates_in_plane(
             first_sample=chunk_sample_offset + first_t,
             last_sample=chunk_sample_offset + last_t,
         ))
+
         # Suppress entire cluster region
         suppressed[kk_lo:kk_hi, tt_lo:tt_hi] = True
     return candidates

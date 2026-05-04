@@ -184,12 +184,12 @@ def _detect_candidates_in_plane_ccl(
     # NEW: Bridge small gaps in the detection mask
     # A 5x5 structure will bridge gaps up to ~4 pixels wide.
     # Adjust this size based on how fragmented your streaks typically get.
-    bridge_structure = np.ones((5, 5), dtype=int)
+    bridge_structure = np.ones((9, 9), dtype=int)
     above_closed = binary_closing(above, structure=bridge_structure)
 
     # 1. Group contiguous pixels into numbered features (islands)
     # A 3x3 structure of ones means diagonal connections count as the same feature
-    labeled_array, num_features = label(above, structure=np.ones((3, 3), dtype=int))
+    labeled_array, num_features = label(above_closed, structure=np.ones((3, 3), dtype=int))
 
     # 2. Get the bounding box slices for every feature instantly
     slices = find_objects(labeled_array)
@@ -214,7 +214,10 @@ def _detect_candidates_in_plane_ccl(
         if t < lo or t >= hi:
             continue
 
+        # Count members and perform a minimum threshold check
         members = int(box_mask.sum())
+        if members < 3:  # tune: 2–5 is usually safe
+            continue
 
         # The time slice directly gives us the footprint duration
         first_t = slc[1].start
@@ -272,20 +275,16 @@ def process_filterbank_stream(
         # Run SDG
         from neurofrb.cython.sdg import run_sdg
         plane = run_sdg(spikes, config.sdg_plan)
+        del spikes
 
         # Matched filter
-        # mf = boxcar_matched_filter_dm_scaled(
-        #     plane, config.dm_grid, config.instrument,
-        #     base_widths=config.boxcar_widths_base,
-        #     smearing_factor=config.boxcar_smearing_factor,
-        #     noise_sigma=config.noise_sigma
-        # )
         from neurofrb.matched_filters import boxcar_matched_filter_dm_scaled_fast
         mf = boxcar_matched_filter_dm_scaled_fast(
             plane, config.dm_grid, config.instrument,
             base_widths=config.boxcar_widths_base,
             smearing_factor=config.boxcar_smearing_factor, noise_sigma=config.noise_sigma
         )
+        del plane
 
         # Determine valid sample range for emission within this chunk.
         # Non-first chunks: skip the overlap region with the previous chunk.

@@ -32,20 +32,17 @@ def combine_node_cython(
     if n_children == 0 or n_out_configs == 0:
         return np.zeros((0, 0), dtype=np.float32), np.zeros(0, dtype=np.int32)
 
-    cdef cnp.ndarray[cnp.float32_t, ndim=2] first_child = prev_nodes[child_indices_arr[0]]
-    cdef int max_possible_nt = first_child.shape[1]
-
-    cdef cnp.ndarray[cnp.float32_t, ndim=2] out = np.zeros((n_out_configs, max_possible_nt), dtype=np.float32)
     cdef cnp.ndarray[cnp.int32_t, ndim=1] out_lengths = np.zeros(n_out_configs, dtype=np.int32)
 
-    cdef int cid, ci, c_idx, c_cid, shift, t, max_t, child_len
+    cdef int cid, ci, c_idx, c_cid, shift, t, max_t, child_len, actual_max_nt
     cdef cnp.ndarray[cnp.float32_t, ndim=2] child_data
     cdef cnp.ndarray[cnp.int32_t, ndim=1] child_lens
 
+    # First pass: compute valid output length per config and the allocation size.
+    actual_max_nt = 0
     for cid in range(n_out_configs):
-        max_t = 2147483647  # Large int to act as minimum tracker
+        max_t = 2147483647
 
-        # 1. Determine the true shrinking length for this specific config
         for ci in range(n_children):
             c_idx = child_indices_arr[ci]
             c_cid = child_cids_arr[cid, ci]
@@ -61,8 +58,14 @@ def combine_node_cython(
             max_t = 0
 
         out_lengths[cid] = max_t
+        if max_t > actual_max_nt:
+            actual_max_nt = max_t
 
-        # 2. Accumulate ONLY up to the valid max_t
+    cdef cnp.ndarray[cnp.float32_t, ndim=2] out = np.zeros((n_out_configs, actual_max_nt), dtype=np.float32)
+
+    # Second pass: accumulate.
+    for cid in range(n_out_configs):
+        max_t = out_lengths[cid]
         if max_t > 0:
             for ci in range(n_children):
                 c_idx = child_indices_arr[ci]

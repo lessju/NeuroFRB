@@ -49,7 +49,7 @@ from neurofrb.instrument import heimdall_dm_grid
 
 PROGRESS_FILE = "progress.json"
 # Matches e.g. CUT_A_110_inj_13_processed.fil → group 1 = CUT_A_110
-_FIL_RE = re.compile(r"^(CUT_[A-Z]_\d+)_inj_\d+_processed\.fil$")
+_FIL_RE = re.compile(r"^(CUT_[A-Z]+_\d+)_inj_\d+_processed\.fil$")
 
 
 # ---------------------------------------------------------------------------

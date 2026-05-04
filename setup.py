@@ -8,6 +8,12 @@ extensions = [
         ["neurofrb/cython/sdg_kernels.pyx"],
         include_dirs=[np.get_include()],
         extra_compile_args=["-O3", "-ffast-math"],
+    ),
+    Extension(
+        "neurofrb.cython.matched_filters",
+        ["neurofrb/cython/matched_filters.pyx"],
+        include_dirs=[np.get_include()],
+        extra_compile_args=["-O3", "-ffast-math"],
     )
 ]
 

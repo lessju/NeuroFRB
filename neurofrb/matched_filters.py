@@ -1,52 +1,13 @@
-"""Reference implementations and matched filtering.
+"""
+Provides matched filtering functions for use in cross-algorithm comparison.
 
-Provides direct per-DM dedispersion (the brute-force ground truth) and a
-matched filter that uses globally-measured noise statistics. The "fair"
+Includes a matched filter that uses globally-measured noise statistics. The "fair"
 matched filter is the one all SNN algorithms should be compared against, so
 that differences in detection performance reflect algorithmic differences
 and not normalisation artefacts.
 """
 
 import numpy as np
-from .instrument import Instrument, channel_delays_samples
-
-
-def direct_dedisperse(stream: np.ndarray, dm: float, instrument: Instrument) -> np.ndarray:
-    """Brute-force incoherent dedispersion at a single trial DM.
-
-    stream is (n_chan, n_samples). Returns 1D dedispersed time series of length
-    n_samples - max_delay, normalised by sqrt(n_chan) so that for unit-Gaussian
-    input the output has unit RMS.
-    """
-    delays = channel_delays_samples(dm, instrument)
-    delays -= delays.min()
-    max_d = int(delays.max())
-    n_out = instrument.n_samples - max_d
-    if n_out <= 0:
-        return np.zeros(0, dtype=np.float32)
-    out = np.zeros(n_out, dtype=np.float32)
-    for c in range(instrument.n_chan):
-        d = int(delays[c])
-        out += stream[c, d : d + n_out]
-    return out / np.sqrt(instrument.n_chan)
-
-
-def direct_dedisperse_grid(
-    stream: np.ndarray, dm_grid: np.ndarray, instrument: Instrument
-) -> np.ndarray:
-    """Direct dedispersion at every trial DM in a grid.
-
-    Returns (n_dm, n_samples) array. Each row uses the maximum valid time
-    range for that DM; positions beyond the row's valid length are NaN.
-    """
-    n_dm = len(dm_grid)
-    n_t = instrument.n_samples
-    out = np.full((n_dm, n_t), np.nan, dtype=np.float32)
-    for k, dm in enumerate(dm_grid):
-        ts = direct_dedisperse(stream, dm, instrument)
-        out[k, : len(ts)] = ts
-    return out
-
 
 def boxcar_matched_filter(
     dm_plane: np.ndarray,
@@ -68,6 +29,7 @@ def boxcar_matched_filter(
     """
     n_dm, n_t = dm_plane.shape
     out = np.full((n_dm, n_t), -np.inf, dtype=np.float32)
+
     for W in widths:
         kernel = np.ones(W, dtype=np.float32)
         for k in range(n_dm):
@@ -86,7 +48,6 @@ def boxcar_matched_filter(
             mf[~valid] = -np.inf
             out[k] = np.maximum(out[k], mf)
     return out
-
 
 def boxcar_matched_filter_dm_scaled(
     dm_plane: np.ndarray,
@@ -151,6 +112,49 @@ def boxcar_matched_filter_dm_scaled(
             mf[~valid] = -np.inf
             out[k] = np.maximum(out[k], mf)
     return out
+
+
+def boxcar_matched_filter_dm_scaled_fast(
+        dm_plane: np.ndarray,
+        dm_grid: np.ndarray,
+        instrument,
+        base_widths: tuple[int, ...] = (1, 2, 4, 8),
+        smearing_factor: float = 0.1,
+        noise_sigma: float | None = None,
+) -> np.ndarray:
+    """Matched filter where boxcar widths grow with DM, heavily optimized via Cython."""
+    from neurofrb.cython.matched_filters import run_matched_filter_cython
+    from .instrument import K_DM
+
+    # Convert to float32
+    dm_plane = np.ascontiguousarray(dm_plane, dtype=np.float32)
+
+    n_dm, n_t = dm_plane.shape
+    sweep_per_dm = K_DM * (
+            1.0 / instrument.f_bot_mhz ** 2 - 1.0 / instrument.f_top_mhz ** 2
+    )
+    base_widths_set = set(base_widths)
+
+    # Pre-calculate widths for all rows in Python
+    row_widths = []
+    for k in range(n_dm):
+        dm = float(dm_grid[k])
+        sweep_samples = int(round(dm * sweep_per_dm / instrument.dt_ms))
+        max_width = max(max(base_widths), int(smearing_factor * sweep_samples))
+
+        widths_for_row = sorted(base_widths_set | {
+            w for w in [16, 32, 64, 128, 256, 512, 1024]
+            if w <= max_width
+        })
+        # Pack into a contiguous int32 array for fast Cython consumption
+        row_widths.append(np.array(widths_for_row, dtype=np.int32))
+
+    noise_sigma_val = -1.0 if noise_sigma is None else float(noise_sigma)
+
+    # Create valid mask once in Python to avoid fast-math NaN issues in C
+    valid_mask = (~np.isnan(dm_plane)).astype(np.uint8)
+
+    return run_matched_filter_cython(dm_plane, valid_mask, row_widths, noise_sigma_val)
 
 
 def measure_noise_sigma(noise_dm_plane: np.ndarray) -> float:

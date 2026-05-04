@@ -47,20 +47,34 @@ def run_sdg(spike_input: np.ndarray, plan) -> np.ndarray:
     else:
         spike_padded = spike_input
 
-    # Now tracks both data and valid lengths
+    # Level 0
     prev_data, prev_lengths = _run_cluster_layer(spike_padded, plan, n_t)
 
+    # MEMORY FIX 1: Free the padded input immediately.
+    # It has been absorbed into the cluster layer and is no longer needed.
+    del spike_padded
+
     for l_idx in range(1, plan.n_levels):
-        curr_data = []
-        curr_lengths = []
-        for node in plan.levels[l_idx]:
-            if node["combine_table"] is None:
-                # Pass promoted nodes through
-                idx = next(i for i, pn in enumerate(plan.levels[l_idx - 1])
+        n_nodes = len(plan.levels[l_idx])
+
+        # Pre-allocate lists so we can insert by index while mutating prev_data
+        curr_data = [None] * n_nodes
+        curr_lengths = [None] * n_nodes
+
+        for i, node in enumerate(plan.levels[l_idx]):
+
+            # Use whatever your existing condition is to detect promoted nodes
+            if node.get("combine_table") is None and "child_indices_arr" not in node:
+                idx = next(j for j, pn in enumerate(plan.levels[l_idx - 1])
                            if pn["chan_start"] == node["chan_start"]
                            and pn["chan_end"] == node["chan_end"])
-                curr_data.append(prev_data[idx])
-                curr_lengths.append(prev_lengths[idx])
+
+                curr_data[i] = prev_data[idx]
+                curr_lengths[i] = prev_lengths[idx]
+
+                # MEMORY FIX 2a: Free the promoted parent's slot
+                prev_data[idx] = None
+                prev_lengths[idx] = None
                 continue
 
             out_data, out_lens = combine_node_cython(
@@ -71,8 +85,15 @@ def run_sdg(spike_input: np.ndarray, plan) -> np.ndarray:
                 node["child_shifts_arr"],
                 len(node["configs"])
             )
-            curr_data.append(out_data)
-            curr_lengths.append(out_lens)
+
+            curr_data[i] = out_data
+            curr_lengths[i] = out_lens
+
+            # MEMORY FIX 2b: Aggressively drop child references immediately!
+            # This returns NumPy memory to the OS mid-loop.
+            for c_idx in node["child_indices_arr"]:
+                prev_data[c_idx] = None
+                prev_lengths[c_idx] = None
 
         prev_data = curr_data
         prev_lengths = curr_lengths
@@ -81,10 +102,9 @@ def run_sdg(spike_input: np.ndarray, plan) -> np.ndarray:
     root_lens = prev_lengths[0]
     root_node = plan.levels[-1][0]
 
-    if root_state.shape[0] == 0:
+    if root_state is None or root_state.shape[0] == 0:
         return np.full((n_dm, n_t), np.nan, dtype=np.float32)
 
-    # Crucial Fix: Create result array filled with NaN, NOT zeros
     max_len = int(np.max(root_lens)) if len(root_lens) > 0 else 0
     result = np.full((n_dm, max_len), np.nan, dtype=np.float32)
     cft = root_node["config_for_trial_arr"]

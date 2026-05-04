@@ -22,14 +22,13 @@ from .encoders import (
     multi_rate_encode,
     combined_multi_feature_encode,
 )
-from .reference import (
-    direct_dedisperse,
-    direct_dedisperse_grid,
+from .matched_filters import (
     boxcar_matched_filter,
     boxcar_matched_filter_dm_scaled,
     measure_noise_sigma,
     detection_significance,
 )
+from .direct import direct_dedisperse, direct_dedisperse_grid
 from .taylor import TaylorPlan, run_taylor
 from .fdmt import FDMTPlan, run_fdmt
 from .sdg import SDGPlan, run_sdg, make_log_dm_grid, make_uniform_dm_grid, make_cluster_partition

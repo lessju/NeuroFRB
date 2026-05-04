@@ -86,7 +86,7 @@ def plot_candidates(df, figsize=(15, 12), savefig=None):
 
 def main():
     parser = argparse.ArgumentParser(description="Plot FRB candidate .cand files")
-    parser.add_argument("--cand_file", default='results/filterbank_run/output_cand_dm_1000', help="Input .cand file path")
+    parser.add_argument("--cand_file", default='results/filterbank_run/output_cand', help="Input .cand file path")
     parser.add_argument("--savefig", "-s", help="Save plot to this file")
     args = parser.parse_args()
 

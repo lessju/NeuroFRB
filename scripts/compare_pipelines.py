@@ -104,25 +104,41 @@ def _plot_comparison(subdir: Path, injections: list, sdg_res: dict,
     ax.legend(fontsize=8)
     ax.grid(alpha=0.3)
 
-    # --- Panel 2: Time recovery scatter ---
+    # --- Panel 2: DM vs Time scatter (all candidates + injections) ---
     ax = axes[0, 1]
-    inj_ts = [inj.t0_s for inj in injections]
-    t_min, t_max = min(inj_ts), max(inj_ts)
-    ax.plot([t_min, t_max], [t_min, t_max], "k--", alpha=0.4, lw=1)
+    # Injections as stars, size proportional to injected SNR
+    ax.scatter(
+        [inj.t0_s for inj in injections],
+        [inj.dm for inj in injections],
+        s=[max(20, inj.snr ** 2) for inj in injections],
+        marker="*", color="gold", edgecolors="k", linewidths=0.5,
+        zorder=5, label="Injections", alpha=0.9,
+    )
     for label, res, col in [("SDG", sdg_res, _COLORS["sdg"]),
                              ("Heimdall", heim_res, _COLORS["heimdall"])]:
         if res is None:
             continue
+        # TPs: filled
         if res["true_positives"]:
             ax.scatter(
-                [tp["inj_t0_s"] for tp in res["true_positives"]],
                 [tp["cand_time_s"] for tp in res["true_positives"]],
-                label=label, color=col, alpha=0.7, s=30,
+                [tp["cand_dm"] for tp in res["true_positives"]],
+                s=[max(10, tp["cand_snr"] ** 1.5) for tp in res["true_positives"]],
+                color=col, alpha=0.8, zorder=4, label=f"{label} TP",
             )
-    ax.set_xlabel("Injected time (s)")
-    ax.set_ylabel("Recovered time (s)")
-    ax.set_title("Time recovery")
-    ax.legend(fontsize=8)
+        # FPs: hollow
+        if res["false_positives"]:
+            ax.scatter(
+                [fp["time_s"] for fp in res["false_positives"]],
+                [fp["dm"] for fp in res["false_positives"]],
+                s=[max(8, fp["snr"] ** 1.5) for fp in res["false_positives"]],
+                facecolors="none", edgecolors=col, linewidths=0.8,
+                alpha=0.5, zorder=3, label=f"{label} FP",
+            )
+    ax.set_xlabel("Time (s)")
+    ax.set_ylabel("DM (pc/cm³)")
+    ax.set_title("DM vs Time  (size ∝ SNR,  filled=TP  hollow=FP)")
+    ax.legend(fontsize=7, ncol=2)
     ax.grid(alpha=0.3)
 
     # --- Panel 3: Detection matrix (injection × pipeline) ---

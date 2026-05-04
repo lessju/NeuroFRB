@@ -1,4 +1,4 @@
-"""neurofrb_sdg: spike-based FRB dedispersion algorithms.
+"""neurofrb: spike-based FRB dedispersion algorithms.
 
 Provides three SNN dedispersion algorithms for comparison:
     - Taylor tree (taylor.py)

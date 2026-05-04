@@ -119,7 +119,7 @@ def make_synthetic_dataset(
     Returns (spec_signal, spec_noise) where spec_signal has the FRB at
     (dm_true, t0_ms, width_ms, snr) and spec_noise is pure noise.
     """
-    from neurofrb_sdg import make_filterbank
+    from neurofrb import make_filterbank
     spec_signal = make_filterbank(
         instrument, include_frb=True, dm_true=dm_true, snr=snr,
         t0_ms=t0_ms, width_ms=width_ms, seed=signal_seed,

@@ -14,7 +14,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-from neurofrb_sdg import Instrument, make_uniform_dm_grid
+from neurofrb import Instrument, make_uniform_dm_grid
 
 
 CHANNELS = [256, 512, 1024, 2048, 4096]

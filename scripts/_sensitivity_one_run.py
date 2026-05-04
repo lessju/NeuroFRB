@@ -8,7 +8,7 @@ Prints one line: peak_at_target noise_floor significance
 import sys
 import numpy as np
 
-from neurofrb_sdg import (
+from neurofrb import (
     Instrument,
     make_filterbank,
     delta_encode,

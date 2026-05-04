@@ -8,7 +8,7 @@ This package is the supporting code for the NEURO-FRB methods paper. It is inten
 
 ```bash
 git clone <wherever-you-put-this>
-cd neurofrb_sdg
+cd neurofrb
 pip install -e .
 pip install pytest matplotlib
 

@@ -23,7 +23,7 @@ Caveats this script will help you discover:
 import argparse
 import numpy as np
 
-from neurofrb_sdg import (
+from neurofrb import (
     Instrument,
     make_filterbank,
     delta_encode,

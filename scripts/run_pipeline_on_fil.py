@@ -28,7 +28,7 @@ import sys
 import time
 import numpy as np
 
-from neurofrb_sdg import (
+from neurofrb import (
     Instrument,
     SigprocReader,
     StreamingPipelineConfig,
@@ -38,7 +38,7 @@ from neurofrb_sdg import (
     integer_delta_dm_grid,
     channel_delays_samples,
 )
-from neurofrb_sdg.instrument import heimdall_dm_grid
+from neurofrb.instrument import heimdall_dm_grid
 
 
 def derive_instrument_from_header(header):
@@ -69,11 +69,11 @@ def build_dm_grid(args, instr):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--input_fil", default=r'C:\Users\aless\Desktop\CUT_A_110_inj_13_processed.fil')
-    parser.add_argument("--output_cand_dm_1000", default='results/filterbank_run/output_cand_dm_1000')
-    parser.add_argument("--max-dm", type=float, default=3000.0)
+    parser.add_argument("--output_cand", default='results/filterbank_run/output_cand_dm_1000')
+    parser.add_argument("--max-dm", type=float, default=2500.0)
     parser.add_argument("--threshold", type=float, default=10.0)
     parser.add_argument("--encoder-thr", type=float, default=1.0)
-    parser.add_argument("--chunk-samples", type=int, default=131072)
+    parser.add_argument("--chunk-samples", type=int, default=100000)
     parser.add_argument("--cluster-size", type=int, default=4)
     parser.add_argument("--branching-factor", type=int, default=8)
     parser.add_argument("--boxcar-smearing", type=float, default=0.1)

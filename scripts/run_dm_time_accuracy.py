@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import matplotlib.pyplot as plt
 
-from neurofrb_sdg import (
+from neurofrb import (
     Instrument, make_filterbank, delta_encode, integer_delta_dm_grid,
     SDGPlan, run_sdg,
     boxcar_matched_filter_dm_scaled, measure_noise_sigma,

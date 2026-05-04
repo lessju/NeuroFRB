@@ -10,7 +10,7 @@ import time
 import numpy as np
 import matplotlib.pyplot as plt
 
-from neurofrb_sdg import (
+from neurofrb import (
     Instrument,
     make_filterbank,
     delta_encode,
@@ -108,7 +108,7 @@ def main():
     # because the matched filter is what concentrates pulse energy into a
     # detectable peak. Plotting the raw plane shows mostly noise.
     print("\nPlotting...")
-    from neurofrb_sdg.reference import boxcar_matched_filter, measure_noise_sigma
+    from neurofrb.reference import boxcar_matched_filter, measure_noise_sigma
 
     def mf(plane, noise_plane):
         sigma = measure_noise_sigma(noise_plane)

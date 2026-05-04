@@ -3,9 +3,7 @@
 Plot FRB candidate .cand files from your SDG pipeline.
 """
 import argparse
-import numpy as np
 import matplotlib.pyplot as plt
-from pathlib import Path
 import pandas as pd
 
 

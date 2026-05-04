@@ -29,7 +29,7 @@ import sys
 import time
 import numpy as np
 
-from neurofrb_sdg import (
+from neurofrb import (
     Instrument, integer_delta_dm_grid, SDGPlan,
     make_cluster_partition, heimdall_dm_grid,
 )

@@ -8,7 +8,7 @@ test name tells you immediately what assumption was violated.
 import numpy as np
 import pytest
 
-from neurofrb_sdg import (
+from neurofrb import (
     Instrument,
     make_filterbank,
     inject_frb,
@@ -140,7 +140,7 @@ def test_fdmt_no_smear_doesnt_replicate_single_spike(instr_small):
     spikes[10, 50] = 1.0  # single spike
 
     plan = FDMTPlan(instr_small, max_dm=100.0)
-    from neurofrb_sdg.fdmt import _initialise
+    from neurofrb.fdmt import _initialise
 
     state_cs = _initialise(spikes, plan, "cumsum")
     state_ns = _initialise(spikes, plan, "no_smear")

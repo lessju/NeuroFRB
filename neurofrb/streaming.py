@@ -27,7 +27,8 @@ import numpy as np
 from .instrument import Instrument, channel_delays_samples
 from .encoders import delta_encode
 from .reference import boxcar_matched_filter_dm_scaled, measure_noise_sigma
-from .sdg import SDGPlan, run_sdg
+from .sdg import SDGPlan # , run_sdg
+from neurofrb.cython.sdg import run_sdg
 
 
 @dataclass

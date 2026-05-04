@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _analysis_utils import (
     load_injections_json, match_candidates_to_injections,
 )
-from neurofrb_sdg import read_candidates_cand_format
+from neurofrb import read_candidates_cand_format
 from dataclasses import asdict
 
 

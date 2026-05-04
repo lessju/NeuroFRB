@@ -4,6 +4,7 @@ Defines the injection truth-file schema, candidate-to-injection matching,
 and common JSON-incremental-results pattern so each script can be resumable.
 """
 
+import csv
 import json
 import os
 from dataclasses import dataclass, asdict
@@ -143,6 +144,58 @@ def update_results_json(path: str, key: str, value) -> dict:
     with open(path, "w") as fh:
         json.dump(data, fh, indent=2)
     return data
+
+
+@dataclass
+class RawCandidate:
+    """Minimal candidate for pipeline-agnostic matching."""
+    snr: float
+    dm: float
+    time_s: float
+
+
+def load_injections_csv(path: str) -> list:
+    """Load injections from *_inj_params.csv produced by the batch injection pipeline.
+
+    Columns used: TOA (arrival time, seconds), SNR, DM, FWHM_1 (width, seconds).
+    FWHM_1 values of -999 (not applicable for the pulse shape) are stored as 0.
+    """
+    injections = []
+    with open(path, newline="") as fh:
+        reader = csv.DictReader(fh)
+        for row in reader:
+            row = {k.strip(): v.strip() for k, v in row.items() if k and k.strip()}
+            if not row.get("TOA"):
+                continue
+            fwhm1 = float(row["FWHM_1"])
+            injections.append(Injection(
+                dm=float(row["DM"]),
+                t0_s=float(row["TOA"]),
+                width_ms=max(0.0, fwhm1) * 1000.0,
+                snr=float(row["SNR"]),
+            ))
+    return injections
+
+
+def load_heimdall_candidates_csv(path: str) -> list:
+    """Load candidates from Heimdall's *_all_candidates.csv format.
+
+    Columns used: snr, dm, stime (arrival time in seconds).
+    """
+    candidates = []
+    with open(path, newline="") as fh:
+        reader = csv.DictReader(fh)
+        for row in reader:
+            row = {k.strip(): v.strip() for k, v in row.items() if k and k.strip()}
+            try:
+                candidates.append(RawCandidate(
+                    snr=float(row["snr"]),
+                    dm=float(row["dm"]),
+                    time_s=float(row["stime"]),
+                ))
+            except (KeyError, ValueError):
+                continue
+    return candidates
 
 
 def load_results_json(path: str) -> dict:

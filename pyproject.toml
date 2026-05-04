@@ -1,21 +1,22 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=61", "Cython>=3.0", "numpy>=1.24"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "neurofrb_sdg"
+name = "neurofrb"
 version = "0.1.0"
 description = "Sparse Delay-line Graph dedispersion + reference Taylor and FDMT for SNN deployment"
 authors = [{name = "Alessio Magro"}]
 requires-python = ">=3.10"
 dependencies = [
-  "numpy>=1.24",
-  "matplotlib>=3.6",
+    "numpy>=1.24",
+    "matplotlib>=3.6",
+    "scipy"
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7"]
+dev = ["pytest>=7", "Cython>=3.0"]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["neurofrb_sdg*"]
+include = ["neurofrb*"]

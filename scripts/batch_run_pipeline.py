@@ -1,0 +1,430 @@
+#!/usr/bin/env python3
+"""Batch SDG pipeline runner: processes multiple filterbank files in parallel.
+
+Input directory layout expected:
+    <input_dir>/
+    ├── CUT_A_110_inj_13_processed.fil
+    ├── CUT_A_110_inj_params.csv
+    ├── CUT_A_110_inj_13_processed_<datetime>/   ← Heimdall output dir
+    │   └── <datetime>_all_candidates.csv
+    └── ...
+
+Output directory layout produced:
+    <output_dir>/
+    └── CUT_A_110_inj_13_processed/
+        ├── CUT_A_110_inj_13_processed.fil  → symlink to input
+        ├── CUT_A_110_inj_params.csv        → symlink to input
+        ├── <datetime>_all_candidates.csv   → symlink to Heimdall output
+        └── sdg_candidates.cand             ← pipeline output
+
+Usage:
+    python scripts/batch_run_pipeline.py <input_dir> <output_dir> [options]
+"""
+
+import argparse
+import json
+import logging
+import multiprocessing
+import os
+import re
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from neurofrb import (
+    Instrument,
+    SigprocReader,
+    StreamingPipelineConfig,
+    channel_delays_samples,
+    process_filterbank_stream,
+    read_candidates_cand_format,
+    write_candidates_cand_format,
+)
+from neurofrb.instrument import heimdall_dm_grid
+
+PROGRESS_FILE = "progress.json"
+# Matches e.g. CUT_A_110_inj_13_processed.fil → group 1 = CUT_A_110
+_FIL_RE = re.compile(r"^(CUT_[A-Z]_\d+)_inj_\d+_processed\.fil$")
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _setup_logging(verbose: bool = False) -> None:
+    level = logging.DEBUG if verbose else logging.INFO
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s [%(processName)-18s] %(levelname)s %(message)s",
+        datefmt="%H:%M:%S",
+        stream=sys.stdout,
+    )
+
+
+def _derive_instrument(header) -> "Instrument":
+    return Instrument(
+        n_chan=header.nchans,
+        bw_mhz=header.bw_mhz,
+        f_centre_mhz=header.f_centre_mhz,
+        dt_ms=header.tsamp * 1000.0,
+        t_total_ms=header.n_samples * header.tsamp * 1000.0,
+    )
+
+
+def _find_inj_params_csv(fil_path: Path) -> Path | None:
+    """Derive injection-params CSV path from filterbank filename."""
+    m = _FIL_RE.match(fil_path.name)
+    if not m:
+        return None
+    csv_path = fil_path.parent / f"{m.group(1)}_inj_params.csv"
+    return csv_path if csv_path.exists() else None
+
+
+def _find_heimdall_dir(fil_path: Path) -> Path | None:
+    """Find the Heimdall output directory for this fil file.
+
+    Looks for a directory in the same parent whose name starts with
+    <fil_stem>_ (the Heimdall convention appends a datetime suffix).
+    If multiple matches exist, returns the lexicographically last one.
+    """
+    stem = fil_path.stem
+    matches = [
+        d for d in fil_path.parent.iterdir()
+        if d.is_dir() and d.name.startswith(f"{stem}_")
+    ]
+    return sorted(matches)[-1] if matches else None
+
+
+def _find_heimdall_candidates(fil_path: Path) -> Path | None:
+    """Return the all_candidates CSV inside the Heimdall output dir."""
+    hdir = _find_heimdall_dir(fil_path)
+    if hdir is None:
+        return None
+    files = list(hdir.glob("*all_candidates*"))
+    return files[0] if files else None
+
+
+def _safe_symlink(target: Path, link: Path) -> None:
+    """Create symlink, ignoring if it already exists and is correct."""
+    if link.is_symlink():
+        if link.resolve() == target.resolve():
+            return
+        link.unlink()
+    elif link.exists():
+        return  # real file already there, leave it
+    os.symlink(target.resolve(), link)
+
+
+# ---------------------------------------------------------------------------
+# Progress log (written atomically on every state change for crash safety)
+# ---------------------------------------------------------------------------
+
+def _load_progress(log_path: Path) -> dict:
+    if log_path.exists():
+        try:
+            with open(log_path) as f:
+                return json.load(f)
+        except json.JSONDecodeError:
+            pass
+    return {}
+
+
+def _update_progress(log_path: Path, lock, key: str, status: str, extra: dict | None = None) -> None:
+    with lock:
+        try:
+            with open(log_path) as f:
+                progress = json.load(f)
+        except (FileNotFoundError, json.JSONDecodeError):
+            progress = {}
+
+        progress[key] = {
+            "status": status,
+            "updated": datetime.now().isoformat(timespec="seconds"),
+            **(extra or {}),
+        }
+
+        tmp = log_path.with_suffix(".tmp")
+        with open(tmp, "w") as f:
+            json.dump(progress, f, indent=2)
+        tmp.replace(log_path)
+
+
+# ---------------------------------------------------------------------------
+# Worker
+# ---------------------------------------------------------------------------
+
+def _process_one(work: tuple) -> tuple[str, bool, str | None]:
+    """Worker: set up output directory and run the SDG pipeline for one fil."""
+    fil_str, out_dir_str, log_str, lock, cfg = work
+
+    fil_path = Path(fil_str)
+    out_dir = Path(out_dir_str)
+    log_path = Path(log_str)
+    key = str(fil_path)
+
+    log = logging.getLogger(multiprocessing.current_process().name)
+    log.info(f"Starting  {fil_path.name}")
+
+    out_sub = out_dir / fil_path.stem
+    out_sub.mkdir(parents=True, exist_ok=True)
+
+    try:
+        # --- 1. Symlink the filterbank file ---
+        _safe_symlink(fil_path, out_sub / fil_path.name)
+
+        # --- 2. Symlink injection-params CSV ---
+        inj_csv = _find_inj_params_csv(fil_path)
+        if inj_csv:
+            _safe_symlink(inj_csv, out_sub / inj_csv.name)
+        else:
+            log.warning(f"No injection-params CSV found for {fil_path.name}")
+
+        # --- 3. Symlink Heimdall candidates ---
+        heimdall_cand = _find_heimdall_candidates(fil_path)
+        if heimdall_cand:
+            _safe_symlink(heimdall_cand, out_sub / heimdall_cand.name)
+        else:
+            log.warning(f"No Heimdall candidates found for {fil_path.name}")
+
+        # --- 4. Run SDG pipeline ---
+        output_cand = out_sub / "sdg_candidates.cand"
+        _update_progress(log_path, lock, key, "running", {"output_dir": str(out_sub)})
+
+        reader = SigprocReader(str(fil_path))
+        hdr = reader.header
+        instr = _derive_instrument(hdr)
+        log.debug(
+            f"  {fil_path.name}: nchans={hdr.nchans} tsamp={hdr.tsamp*1e3:.3f}ms "
+            f"n_samples={hdr.n_samples}"
+        )
+
+        # Build DM grid
+        if cfg["use_heimdall_dm"] and heimdall_cand:
+            cands = read_candidates_cand_format(str(heimdall_cand))
+            if cands:
+                dm_grid = np.array(sorted({c.dm for c in cands}))
+                log.info(f"  DM grid from Heimdall: {len(dm_grid)} trials")
+            else:
+                log.warning("  Heimdall file empty; falling back to computed DM grid")
+                dm_grid = heimdall_dm_grid(max_dm=cfg["max_dm"], dm_tol=1.1, instrument=instr)
+        else:
+            dm_grid = heimdall_dm_grid(max_dm=cfg["max_dm"], dm_tol=1.1, instrument=instr)
+
+        log.info(
+            f"  {fil_path.name}: DM grid {len(dm_grid)} trials "
+            f"[{dm_grid[0]:.1f}, {dm_grid[-1]:.1f}] pc/cm³"
+        )
+
+        pipeline_cfg = StreamingPipelineConfig(
+            instrument=instr,
+            dm_grid=dm_grid,
+            chunk_samples=cfg["chunk_samples"],
+            encoder_threshold=cfg["encoder_thr"],
+            detection_threshold=cfg["threshold"],
+            boxcar_widths_base=(1, 2, 4, 8),
+            boxcar_smearing_factor=cfg["boxcar_smearing"],
+            cluster_size=cfg["cluster_size"],
+            branching_factor=cfg["branching_factor"],
+            dm_cluster_radius=16,
+            t_cluster_radius=64,
+        )
+
+        t0 = time.time()
+        candidates = process_filterbank_stream(
+            reader, pipeline_cfg, progress=cfg["verbose"]
+        )
+        elapsed = time.time() - t0
+
+        write_candidates_cand_format(candidates, str(output_cand))
+        log.info(
+            f"  {fil_path.name}: {len(candidates)} candidates "
+            f"in {elapsed:.1f}s → {output_cand.name}"
+        )
+
+        _update_progress(log_path, lock, key, "done", {
+            "output_dir": str(out_sub),
+            "n_candidates": len(candidates),
+            "elapsed_s": round(elapsed, 1),
+        })
+        return key, True, None
+
+    except Exception as exc:
+        log.error(f"  {fil_path.name} FAILED: {exc}", exc_info=True)
+        _update_progress(log_path, lock, key, "failed", {"error": str(exc)})
+        return key, False, str(exc)
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("input_dir",
+                        help="Directory containing .fil files and Heimdall run directories")
+    parser.add_argument("output_dir",
+                        help="Root output directory (one sub-folder per filterbank)")
+
+    # Parallelism
+    parser.add_argument("--num-workers", "-j", type=int, default=None,
+                        help="Parallel worker processes (default: all CPUs)")
+
+    # Pipeline parameters (mirror run_pipeline_on_fil.py)
+    parser.add_argument("--max-dm", type=float, default=2500.0,
+                        help="Maximum trial DM in pc/cm³ (default: %(default)s)")
+    parser.add_argument("--threshold", type=float, default=6.0,
+                        help="Detection threshold S/N (default: %(default)s)")
+    parser.add_argument("--encoder-thr", type=float, default=1.0,
+                        help="Encoder threshold sigma (default: %(default)s)")
+    parser.add_argument("--chunk-samples", type=int, default=65536,
+                        help="Chunk size in samples (default: %(default)s)")
+    parser.add_argument("--cluster-size", type=int, default=4,
+                        help="SDG cluster size (default: %(default)s)")
+    parser.add_argument("--branching-factor", type=int, default=8,
+                        help="SDG branching factor (default: %(default)s)")
+    parser.add_argument("--boxcar-smearing", type=float, default=0.1,
+                        help="Boxcar DM smearing factor (default: %(default)s)")
+    parser.add_argument("--use-heimdall-dm", action="store_true",
+                        help="Build DM grid from Heimdall candidates file instead of computing it")
+
+    # Run control
+    parser.add_argument("--force", action="store_true",
+                        help="Reprocess files already marked as done in the progress log")
+    parser.add_argument("--retry-failed", action="store_true",
+                        help="Retry files that previously failed (default: skip them too)")
+    parser.add_argument("--fil-glob", default="*.fil",
+                        help="Glob pattern to select filterbank files (default: %(default)s)")
+    parser.add_argument("--log-file", default=None,
+                        help="Progress JSON log path (default: <output_dir>/progress.json)")
+    parser.add_argument("--verbose", action="store_true",
+                        help="Per-chunk progress inside workers")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="Print what would be processed and exit")
+
+    args = parser.parse_args()
+    _setup_logging(args.verbose)
+    log = logging.getLogger("main")
+
+    input_dir = Path(args.input_dir).resolve()
+    output_dir = Path(args.output_dir).resolve()
+
+    if not input_dir.is_dir():
+        log.error(f"Input directory not found: {input_dir}")
+        sys.exit(1)
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    log_path = Path(args.log_file).resolve() if args.log_file else output_dir / PROGRESS_FILE
+
+    # --- Discover fil files ---
+    fil_files = sorted(input_dir.glob(args.fil_glob))
+    if not fil_files:
+        log.error(f"No files matching '{args.fil_glob}' in {input_dir}")
+        sys.exit(1)
+    log.info(f"Found {len(fil_files)} filterbank file(s) in {input_dir}")
+
+    # --- Apply progress filter ---
+    progress = _load_progress(log_path)
+    to_process = []
+    n_skipped_done = 0
+    n_skipped_failed = 0
+
+    for fil in fil_files:
+        key = str(fil)
+        status = progress.get(key, {}).get("status")
+        if status == "done" and not args.force:
+            n_skipped_done += 1
+            continue
+        if status == "failed" and not args.retry_failed and not args.force:
+            n_skipped_failed += 1
+            continue
+        to_process.append(fil)
+
+    if n_skipped_done:
+        log.info(f"Skipping {n_skipped_done} completed file(s) (use --force to reprocess)")
+    if n_skipped_failed:
+        log.info(
+            f"Skipping {n_skipped_failed} previously-failed file(s) "
+            f"(use --retry-failed or --force to retry)"
+        )
+
+    if not to_process:
+        log.info("Nothing to process — all files already done.")
+        return
+
+    num_workers = args.num_workers or multiprocessing.cpu_count()
+    log.info(f"Will process {len(to_process)} file(s) with {num_workers} worker(s)")
+
+    if args.dry_run:
+        for fil in to_process:
+            inj = _find_inj_params_csv(fil)
+            hcand = _find_heimdall_candidates(fil)
+            log.info(
+                f"  {fil.name}"
+                f"  inj={'YES' if inj else 'MISSING'}"
+                f"  heimdall={'YES' if hcand else 'MISSING'}"
+            )
+        return
+
+    # --- Build worker args ---
+    pipeline_cfg = {
+        "max_dm": args.max_dm,
+        "threshold": args.threshold,
+        "encoder_thr": args.encoder_thr,
+        "chunk_samples": args.chunk_samples,
+        "cluster_size": args.cluster_size,
+        "branching_factor": args.branching_factor,
+        "boxcar_smearing": args.boxcar_smearing,
+        "use_heimdall_dm": args.use_heimdall_dm,
+        "verbose": args.verbose,
+    }
+
+    manager = multiprocessing.Manager()
+    lock = manager.Lock()
+
+    # Mark everything queued before handing off to workers
+    for fil in to_process:
+        _update_progress(log_path, lock, str(fil), "queued")
+
+    work_items = [
+        (str(fil), str(output_dir), str(log_path), lock, pipeline_cfg)
+        for fil in to_process
+    ]
+
+    # --- Run ---
+    t_batch = time.time()
+    n_done = n_failed = 0
+
+    with multiprocessing.Pool(processes=num_workers) as pool:
+        for key, ok, err in pool.imap_unordered(_process_one, work_items):
+            name = Path(key).name
+            n_done += ok
+            n_failed += not ok
+            finished = n_done + n_failed
+            tag = "OK  " if ok else "FAIL"
+            log.info(f"[{finished:>{len(str(len(to_process)))}}/"
+                     f"{len(to_process)}] {tag} {name}"
+                     + (f" — {err}" if err else ""))
+
+    elapsed = time.time() - t_batch
+    log.info(
+        f"Batch finished: {n_done} succeeded, {n_failed} failed "
+        f"in {elapsed:.0f}s ({elapsed/60:.1f} min) — log: {log_path}"
+    )
+
+    if n_failed:
+        log.info("Re-run with --retry-failed to retry failed files only.")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    multiprocessing.set_start_method("forkserver", force=True)
+    main()

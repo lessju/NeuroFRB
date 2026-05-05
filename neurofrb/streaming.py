@@ -44,6 +44,7 @@ class Candidate:
     members: int = 1
     first_sample: int = 0
     last_sample: int = 0
+    pulse_width_samples: int = 0  # best matched-filter width in samples
 
 
 @dataclass
@@ -163,6 +164,7 @@ def _detect_candidates_in_plane(
 
 def _detect_candidates_in_plane_ccl(
         mf_plane: np.ndarray,
+        best_width_plane: np.ndarray,
         dm_grid: np.ndarray,
         threshold: float,
         instrument: Instrument,
@@ -181,30 +183,26 @@ def _detect_candidates_in_plane_ccl(
     if not above.any():
         return candidates
 
-    # NEW: Bridge small gaps in the detection mask
-    # A 5x5 structure will bridge gaps up to ~4 pixels wide.
-    # Adjust this size based on how fragmented your streaks typically get.
+    # Bridge small gaps in the detection mask before labeling
     bridge_structure = np.ones((9, 9), dtype=int)
     above_closed = binary_closing(above, structure=bridge_structure)
 
-    # 1. Group contiguous pixels into numbered features (islands)
-    # A 3x3 structure of ones means diagonal connections count as the same feature
+    # Group contiguous pixels into numbered features; diagonal connections count
     labeled_array, num_features = label(above_closed, structure=np.ones((3, 3), dtype=int))
 
-    # 2. Get the bounding box slices for every feature instantly
+    # Get bounding box slices for every feature
     slices = find_objects(labeled_array)
 
     for i, slc in enumerate(slices):
         feature_idx = i + 1
 
-        # Extract the local bounding box for this feature
         box_mask = labeled_array[slc] == feature_idx
 
-        # CRITICAL: We still pull the actual values from the raw mf_plane!
+        # Pull actual values from the raw mf_plane (not the closed mask)
         box_vals = mf_plane[slc].copy()
         box_vals[~box_mask] = -np.inf
 
-        # Find the local peak within this specific island
+        # Find the local peak within this island
         local_k, local_t = np.unravel_index(np.argmax(box_vals), box_vals.shape)
 
         # Translate local coordinates back to global plane coordinates
@@ -214,28 +212,30 @@ def _detect_candidates_in_plane_ccl(
         if t < lo or t >= hi:
             continue
 
-        # Count members and perform a minimum threshold check
         members = int(box_mask.sum())
-        if members < 3:  # tune: 2–5 is usually safe
+        if members < 3:
             continue
 
-        # The time slice directly gives us the footprint duration
         first_t = slc[1].start
         last_t = slc[1].stop - 1
 
         snr = float(mf_plane[k, t])
         sample_number = chunk_sample_offset + t
 
+        W = int(best_width_plane[k, t])
+        boxcar_log2 = int(round(np.log2(max(1, W))))
+
         candidates.append(Candidate(
             snr=snr,
             sample_number=sample_number,
             time_s=sample_number * instrument.dt_ms * 1e-3,
-            boxcar_log2=-1,  # Or derive from your base_widths logic
+            boxcar_log2=boxcar_log2,
             dm_idx=k,
             dm=float(dm_grid[k]),
             members=members,
             first_sample=chunk_sample_offset + first_t,
             last_sample=chunk_sample_offset + last_t,
+            pulse_width_samples=W,
         ))
 
     return candidates
@@ -277,9 +277,9 @@ def process_filterbank_stream(
         plane = run_sdg(spikes, config.sdg_plan)
         del spikes
 
-        # Matched filter
+        # Matched filter — returns (snr_plane, best_width_plane)
         from neurofrb.matched_filters import boxcar_matched_filter_dm_scaled_fast
-        mf = boxcar_matched_filter_dm_scaled_fast(
+        mf, best_w = boxcar_matched_filter_dm_scaled_fast(
             plane, config.dm_grid, config.instrument,
             base_widths=config.boxcar_widths_base,
             smearing_factor=config.boxcar_smearing_factor, noise_sigma=config.noise_sigma
@@ -296,13 +296,10 @@ def process_filterbank_stream(
             valid_lo = overlap
             valid_hi = n_t
 
-        # cands = _detect_candidates_in_plane(
-        #     mf, config.dm_grid, config.detection_threshold,
-        #     config.boxcar_widths_base, config.boxcar_smearing_factor,
-        #     config.instrument, sample_start, (valid_lo, valid_hi),
-        # )
-        cands = _detect_candidates_in_plane_ccl(mf, config.dm_grid, config.detection_threshold,
-                                                config.instrument, sample_start, (valid_lo, valid_hi),)
+        cands = _detect_candidates_in_plane_ccl(
+            mf, best_w, config.dm_grid, config.detection_threshold,
+            config.instrument, sample_start, (valid_lo, valid_hi),
+        )
         all_candidates.extend(cands)
 
         if progress:
@@ -319,16 +316,17 @@ def process_filterbank_stream(
 def write_candidates_cand_format(candidates: list, path: str) -> None:
     """Write candidates in Heimdall-compatible .cand format.
 
-    Heimdall column order:
+    Column order:
         snr  sample_number  time_s  boxcar_log2  dm_idx  dm
-        members  first_sample  last_sample
+        members  first_sample  last_sample  pulse_width_samples
     """
     with open(path, "w") as fh:
         for c in candidates:
             fh.write(
                 f"{c.snr:.4f}\t{c.sample_number}\t{c.time_s:.6f}\t"
                 f"{c.boxcar_log2}\t{c.dm_idx}\t{c.dm:.6f}\t"
-                f"{c.members}\t{c.first_sample}\t{c.last_sample}\n"
+                f"{c.members}\t{c.first_sample}\t{c.last_sample}\t"
+                f"{c.pulse_width_samples}\n"
             )
 
 
@@ -354,6 +352,7 @@ def read_candidates_cand_format(path: str) -> list:
                     members=int(parts[6]) if len(parts) > 6 else 1,
                     first_sample=int(parts[7]) if len(parts) > 7 else int(parts[1]),
                     last_sample=int(parts[8]) if len(parts) > 8 else int(parts[1]),
+                    pulse_width_samples=int(parts[9]) if len(parts) > 9 else 0,
                 )
                 candidates.append(cand)
             except (ValueError, IndexError):

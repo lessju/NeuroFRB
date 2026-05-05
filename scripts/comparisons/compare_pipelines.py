@@ -48,6 +48,15 @@ def _find_file(subdir: Path, glob: str) -> Path | None:
     return matches[0] if matches else None
 
 
+def _cand_pulse_width(cand) -> int:
+    """Return pulse width in samples for any candidate type."""
+    if hasattr(cand, "pulse_width_samples") and cand.pulse_width_samples > 0:
+        return int(cand.pulse_width_samples)
+    if hasattr(cand, "boxcar_log2") and cand.boxcar_log2 >= 0:
+        return int(2 ** cand.boxcar_log2)
+    return 0
+
+
 def _serialise_result(match_result: dict, n_cands: int) -> dict:
     tps = []
     for cand, inj in match_result["true_positives"]:
@@ -59,6 +68,7 @@ def _serialise_result(match_result: dict, n_cands: int) -> dict:
             "cand_dm": cand.dm,
             "cand_time_s": cand.time_s,
             "cand_snr": cand.snr,
+            "cand_pulse_width_samples": _cand_pulse_width(cand),
             "dm_err_pct": (cand.dm - inj.dm) / max(1e-3, inj.dm) * 100.0,
             "time_err_ms": (cand.time_s - inj.t0_s) * 1000.0,
         })
@@ -72,7 +82,8 @@ def _serialise_result(match_result: dict, n_cands: int) -> dict:
             for inj in match_result["missed_injections"]
         ],
         "false_positives": [
-            {"dm": c.dm, "time_s": c.time_s, "snr": c.snr}
+            {"dm": c.dm, "time_s": c.time_s, "snr": c.snr,
+             "pulse_width_samples": _cand_pulse_width(c)}
             for c in match_result["false_positives"]
         ],
     }
@@ -114,8 +125,8 @@ def _plot_comparison(subdir: Path, injections: list, sdg_res: dict,
         marker="*", color="gold", edgecolors="k", linewidths=0.5,
         zorder=5, label="Injections", alpha=0.9,
     )
-    for label, res, col in [("SDG", sdg_res, _COLORS["sdg"]),
-                             ("Heimdall", heim_res, _COLORS["heimdall"])]:
+    for label, res, col in [("Heimdall", heim_res, _COLORS["heimdall"]),
+                            ( "SDG", sdg_res, _COLORS["sdg"])]:
         if res is None:
             continue
         # TPs: filled

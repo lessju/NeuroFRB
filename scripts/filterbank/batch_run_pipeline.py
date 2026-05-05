@@ -22,6 +22,7 @@ Usage:
 """
 
 import argparse
+from html import parser
 import json
 import logging
 import multiprocessing
@@ -198,22 +199,16 @@ def _process_one(work: tuple) -> tuple[str, bool, str | None]:
         reader = SigprocReader(str(fil_path))
         hdr = reader.header
         instr = _derive_instrument(hdr)
-        log.debug(
+        log.info(
             f"  {fil_path.name}: nchans={hdr.nchans} tsamp={hdr.tsamp*1e3:.3f}ms "
             f"n_samples={hdr.n_samples}"
         )
 
         # Build DM grid
-        if cfg["use_heimdall_dm"] and heimdall_cand:
-            cands = read_candidates_cand_format(str(heimdall_cand))
-            if cands:
-                dm_grid = np.array(sorted({c.dm for c in cands}))
-                log.info(f"  DM grid from Heimdall: {len(dm_grid)} trials")
-            else:
-                log.warning("  Heimdall file empty; falling back to computed DM grid")
-                dm_grid = heimdall_dm_grid(max_dm=cfg["max_dm"], dm_tol=1.1, instrument=instr)
-        else:
-            dm_grid = heimdall_dm_grid(max_dm=cfg["max_dm"], dm_tol=1.1, instrument=instr)
+        dm_grid = heimdall_dm_grid(min_dm=cfg["min_dm"], 
+                                   max_dm=cfg["max_dm"], 
+                                   dm_tol=cfg["dm_tolerance"], 
+                                   instrument=instr)
 
         log.info(
             f"  {fil_path.name}: DM grid {len(dm_grid)} trials "
@@ -226,7 +221,7 @@ def _process_one(work: tuple) -> tuple[str, bool, str | None]:
             chunk_samples=cfg["chunk_samples"],
             encoder_threshold=cfg["encoder_thr"],
             detection_threshold=cfg["threshold"],
-            boxcar_widths_base=(1, 2, 4, 8),
+            boxcar_widths_base=(1, 2, 4, 8, 16, 32, 64, 128, 356, 512, 1024),
             boxcar_smearing_factor=cfg["boxcar_smearing"],
             cluster_size=cfg["cluster_size"],
             branching_factor=cfg["branching_factor"],
@@ -278,8 +273,12 @@ def main() -> None:
                         help="Parallel worker processes (default: all CPUs)")
 
     # Pipeline parameters (mirror run_pipeline_on_fil.py)
-    parser.add_argument("--max-dm", type=float, default=2500.0,
+    parser.add_argument("--min-dm", type=float, default=10,
+                        help="Minimum trial DM in pc/cm³ (default: %(default)s)")
+    parser.add_argument("--max-dm", type=float, default=3000.0,
                         help="Maximum trial DM in pc/cm³ (default: %(default)s)")
+    parser.add_argument("--dm-tolerance", type=float, default=1.05,
+                        help="DM tolerance (as used by Heimdall) (default: %(default)s)")
     parser.add_argument("--threshold", type=float, default=6.0,
                         help="Detection threshold S/N (default: %(default)s)")
     parser.add_argument("--encoder-thr", type=float, default=1.0,
@@ -292,8 +291,6 @@ def main() -> None:
                         help="SDG branching factor (default: %(default)s)")
     parser.add_argument("--boxcar-smearing", type=float, default=0.1,
                         help="Boxcar DM smearing factor (default: %(default)s)")
-    parser.add_argument("--use-heimdall-dm", action="store_true",
-                        help="Build DM grid from Heimdall candidates file instead of computing it")
 
     # Run control
     parser.add_argument("--force", action="store_true",
@@ -377,13 +374,14 @@ def main() -> None:
     # --- Build worker args ---
     pipeline_cfg = {
         "max_dm": args.max_dm,
+        "min_dm": args.min_dm,
+        "dm_tolerance": args.dm_tolerance,
         "threshold": args.threshold,
         "encoder_thr": args.encoder_thr,
         "chunk_samples": args.chunk_samples,
         "cluster_size": args.cluster_size,
         "branching_factor": args.branching_factor,
         "boxcar_smearing": args.boxcar_smearing,
-        "use_heimdall_dm": args.use_heimdall_dm,
         "verbose": args.verbose,
     }
 

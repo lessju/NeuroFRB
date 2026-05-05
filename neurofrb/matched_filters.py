@@ -121,8 +121,12 @@ def boxcar_matched_filter_dm_scaled_fast(
         base_widths: tuple[int, ...] = (1, 2, 4, 8),
         smearing_factor: float = 0.1,
         noise_sigma: float | None = None,
-) -> np.ndarray:
-    """Matched filter where boxcar widths grow with DM, heavily optimized via Cython."""
+) -> tuple[np.ndarray, np.ndarray]:
+    """Matched filter where boxcar widths grow with DM, heavily optimized via Cython.
+
+    Returns (snr_plane, best_width_plane) where best_width_plane[k, t] is the
+    boxcar width in samples that produced the peak SNR at that (DM, time) pixel.
+    """
     from neurofrb.cython.matched_filters import run_matched_filter_cython
     from .instrument import K_DM
 

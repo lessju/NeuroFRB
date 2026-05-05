@@ -64,7 +64,7 @@ def build_dm_grid(args, instr):
         dms = sorted({c.dm for c in cands})
         return np.array(dms)
     # return integer_delta_dm_grid(max_dm=args.max_dm, instrument=instr)
-    return heimdall_dm_grid(max_dm=args.max_dm, dm_tol=1.1, instrument=instr)
+    return heimdall_dm_grid(max_dm=args.max_dm, dm_tol=1.05, instrument=instr)
 
 def main():
     parser = argparse.ArgumentParser()

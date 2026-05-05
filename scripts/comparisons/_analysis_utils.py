@@ -152,6 +152,7 @@ class RawCandidate:
     snr: float
     dm: float
     time_s: float
+    pulse_width_samples: int = 0
 
 
 def load_injections_csv(path: str) -> list:
@@ -180,7 +181,8 @@ def load_injections_csv(path: str) -> list:
 def load_heimdall_candidates_csv(path: str) -> list:
     """Load candidates from Heimdall's *_all_candidates.csv format.
 
-    Columns used: snr, dm, stime (arrival time in seconds).
+    Columns used: snr, dm, stime (arrival time in seconds), width (boxcar
+    width in samples — present in standard Heimdall output).
     """
     candidates = []
     with open(path, newline="") as fh:
@@ -188,10 +190,12 @@ def load_heimdall_candidates_csv(path: str) -> list:
         for row in reader:
             row = {k.strip(): v.strip() for k, v in row.items() if k and k.strip()}
             try:
+                width = int(float(row.get("width", row.get("filter", 0)) or 0))
                 candidates.append(RawCandidate(
                     snr=float(row["snr"]),
                     dm=float(row["dm"]),
                     time_s=float(row["stime"]),
+                    pulse_width_samples=width,
                 ))
             except (KeyError, ValueError):
                 continue

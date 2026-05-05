@@ -8,11 +8,16 @@ def run_matched_filter_cython(
         list row_widths,
         float noise_sigma_input
 ):
-    """O(N) Cumulative Sum replacement for np.convolve boxcar filtering."""
+    """O(N) Cumulative Sum replacement for np.convolve boxcar filtering.
+
+    Returns (snr_plane, best_width_plane) where best_width_plane[k, t] holds
+    the boxcar width (in samples) that achieved the maximum SNR at that pixel.
+    """
     cdef int n_dm = dm_plane.shape[0]
     cdef int n_t = dm_plane.shape[1]
 
     cdef cnp.ndarray[cnp.float32_t, ndim=2] out = np.full((n_dm, n_t), -np.inf, dtype=np.float32)
+    cdef cnp.ndarray[cnp.int32_t, ndim=2] best_w = np.zeros((n_dm, n_t), dtype=np.int32)
     # The cumulative sum array is 1 element larger to allow easy difference calculations
     cdef cnp.ndarray[cnp.float32_t, ndim=1] cumsum = np.zeros(n_t + 1, dtype=np.float32)
 
@@ -79,5 +84,6 @@ def run_matched_filter_cython(
 
                 if mf_val > out[k, t]:
                     out[k, t] = mf_val
+                    best_w[k, t] = W
 
-    return out
+    return out, best_w

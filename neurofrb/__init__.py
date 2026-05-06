@@ -34,12 +34,25 @@ from .fdmt import FDMTPlan, run_fdmt
 from .sdg import SDGPlan, run_sdg, make_log_dm_grid, make_uniform_dm_grid, make_cluster_partition
 from .sdg_gated import GatedSDGPlan, build_gated_plan, run_gated_sdg
 from .sigproc import SigprocHeader, SigprocReader, read_sigproc_header
+from .rfi import preprocess_filterbank, flag_channels, zero_dm_filter
 from .streaming import (
     Candidate,
     StreamingPipelineConfig,
     process_filterbank_stream,
     write_candidates_cand_format,
     read_candidates_cand_format,
+)
+from .multirate import (
+    MultiRateOrchestrator,
+    ScrunchBand,
+    auto_scrunch_bands,
+    manual_scrunch_bands,
+    intra_channel_smearing_ms,
+    compute_neuron_history_depths,
+    history_buffer_bytes,
+    merge_multiband_candidates,
+    temporal_coincidence_veto,
+    process_filterbank_stream_multirate,
 )
 
 __version__ = "0.1.0"

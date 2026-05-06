@@ -37,8 +37,11 @@ from neurofrb import (
     read_candidates_cand_format,
     integer_delta_dm_grid,
     channel_delays_samples,
+    MultiRateOrchestrator,
+    process_filterbank_stream_multirate,
 )
 from neurofrb.instrument import heimdall_dm_grid
+from neurofrb.multirate import auto_scrunch_bands, manual_scrunch_bands, temporal_coincidence_veto
 
 
 def derive_instrument_from_header(header):
@@ -64,12 +67,13 @@ def build_dm_grid(args, instr):
         dms = sorted({c.dm for c in cands})
         return np.array(dms)
     # return integer_delta_dm_grid(max_dm=args.max_dm, instrument=instr)
-    return heimdall_dm_grid(max_dm=args.max_dm, dm_tol=1.05, instrument=instr)
+    return heimdall_dm_grid(min_dm=args.min_dm, max_dm=args.max_dm, dm_tol=1.05, instrument=instr)
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--input_fil", default=r'C:\Users\aless\Desktop\nc_data\CUT_A_110_inj_13_processed.fil')
     parser.add_argument("--output_cand", default='results/filterbank_run/output_cand')
+    parser.add_argument("--min-dm", type=float, default=10.0)
     parser.add_argument("--max-dm", type=float, default=2500.0)
     parser.add_argument("--threshold", type=float, default=10.0)
     parser.add_argument("--encoder-thr", type=float, default=1.0)
@@ -79,7 +83,24 @@ def main():
     parser.add_argument("--boxcar-smearing", type=float, default=0.1)
     parser.add_argument("--dm-grid-from-file", default=None)
     parser.add_argument("--print-dm-grid", action="store_true")
-    parser.add_argument("--verbose", default=True, type=bool) #, action="store_true")
+    parser.add_argument("--verbose", default=True, type=bool)
+    parser.add_argument("--multi-rate", action="store_true",
+                        help="Use multi-rate (time-scrunching) orchestrator")
+    parser.add_argument("--scrunch-factors", type=int, nargs="+", default=None,
+                        metavar="S",
+                        help="Explicit scrunch factors (powers of 2). "
+                             "Default: auto-derived from intra-channel smearing. "
+                             "Example: --scrunch-factors 1 4 16")
+    # RFI mitigation
+    parser.add_argument("--zero-dm", action="store_true",
+                        help="Enable zero-DM subtraction (disabled by default; "
+                             "attenuates FRBs at DM < ~50 pc/cm³)")
+    parser.add_argument("--channel-flag-sigma", type=float, default=5.0,
+                        help="Channel flagging MAD threshold (0 to disable, default 5.0)")
+    parser.add_argument("--veto-window-ms", type=float, default=100.0,
+                        help="Temporal coincidence veto window in ms (default 100.0)")
+    parser.add_argument("--veto-min-dm-span", type=int, default=500,
+                        help="Min DM index span in veto window to trigger (default 500)")
     args = parser.parse_args()
 
     if not os.path.exists(args.input_fil):
@@ -119,27 +140,69 @@ def main():
             f"unique stride per chunk: "
             f"{args.chunk_samples - max_sweep - 100} samples")
 
-    print(f"  Building SDG plan (cluster size {args.cluster_size}, branching factor {args.branching_factor})...")
     t0 = time.time()
-    config = StreamingPipelineConfig(
-        instrument=instr,
-        dm_grid=dm_grid,
-        chunk_samples=args.chunk_samples,
-        encoder_threshold=args.encoder_thr,
-        detection_threshold=args.threshold,
-        boxcar_widths_base=(1, 2, 4, 8),
-        boxcar_smearing_factor=args.boxcar_smearing,
-        cluster_size=args.cluster_size,
-        branching_factor=args.branching_factor,
-        dm_cluster_radius=16,
-        t_cluster_radius=64
-    )
-    print(f"  SDG plan: {config.sdg_plan.total_neurons()} neurons, "
-            f"{config.sdg_plan.total_synapses()} synapses "
-            f"(built in {time.time()-t0:.1f}s)")
+    if args.multi_rate:
+        print(f"  Building multi-rate orchestrator "
+              f"(scrunch_factors={args.scrunch_factors or 'auto'}, "
+              f"cluster_size={args.cluster_size}, "
+              f"branching_factor={args.branching_factor})...")
+        orchestrator = MultiRateOrchestrator(
+            instrument=instr,
+            dm_grid=dm_grid,
+            scrunch_factors=args.scrunch_factors,
+            cluster_size=args.cluster_size,
+            branching_factor=args.branching_factor,
+            encoder_threshold=args.encoder_thr,
+            detection_threshold=args.threshold,
+            boxcar_widths_base=(1, 2, 4, 8, 16, 32, 64, 128, 256, 512),
+            boxcar_smearing_factor=args.boxcar_smearing,
+            dm_cluster_radius=16,
+            t_cluster_radius=64,
+        )
+        orchestrator.resource_summary(verbose=True)
+        print(f"  Built in {time.time()-t0:.1f}s")
 
-    t0 = time.time()
-    candidates = process_filterbank_stream(reader, config, progress=args.verbose)
+        t0 = time.time()
+        candidates = process_filterbank_stream_multirate(
+            reader, orchestrator,
+            chunk_samples=args.chunk_samples if args.chunk_samples else None,
+            progress=args.verbose,
+            zero_dm=args.zero_dm,
+            channel_flag_sigma=args.channel_flag_sigma,
+            veto_window_ms=args.veto_window_ms,
+            veto_min_dm_index_span=args.veto_min_dm_span,
+        )
+    else:
+        print(f"  Building SDG plan (cluster size {args.cluster_size}, "
+              f"branching factor {args.branching_factor})...")
+        config = StreamingPipelineConfig(
+            instrument=instr,
+            dm_grid=dm_grid,
+            chunk_samples=args.chunk_samples,
+            encoder_threshold=args.encoder_thr,
+            detection_threshold=args.threshold,
+            boxcar_widths_base=(1, 2, 4, 8),
+            boxcar_smearing_factor=args.boxcar_smearing,
+            cluster_size=args.cluster_size,
+            branching_factor=args.branching_factor,
+            dm_cluster_radius=16,
+            t_cluster_radius=64,
+        )
+        print(f"  SDG plan: {config.sdg_plan.total_neurons()} neurons, "
+              f"{config.sdg_plan.total_synapses()} synapses "
+              f"(built in {time.time()-t0:.1f}s)")
+
+        t0 = time.time()
+        candidates = process_filterbank_stream(
+            reader, config, progress=args.verbose,
+            zero_dm=args.zero_dm,
+            channel_flag_sigma=args.channel_flag_sigma,
+        )
+        candidates = temporal_coincidence_veto(
+            candidates,
+            window_ms=args.veto_window_ms,
+            min_dm_index_span=args.veto_min_dm_span,
+        )
     elapsed = time.time() - t0
     print(f"\nFound {len(candidates)} candidates in {elapsed:.1f}s")
 

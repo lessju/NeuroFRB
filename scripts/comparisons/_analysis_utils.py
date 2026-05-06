@@ -43,56 +43,56 @@ def save_injections_json(injections: list, path: str) -> None:
 def match_candidates_to_injections(
     candidates: list,
     injections: list,
-    dm_tolerance_pct: float = 5.0,
-    time_tolerance_ms: float = 50.0,
+    dm_tolerance: float = 50.0,
+    time_tolerance_ms: float = 200.0,
 ) -> dict:
-    """Match candidates to injections.
+    """Match candidates to injections with one-to-one greedy assignment.
 
-    For each candidate:
-      - It is a true positive if there is at least one injection within the
-        DM and time tolerances.
-      - Otherwise it is a false positive.
+    Each injection is claimed by at most one candidate (the highest-SNR one
+    within tolerance).  Each candidate is a TP if it claims an injection,
+    otherwise a FP.  This ensures len(true_positives) <= len(injections).
 
-    For each injection:
-      - It is detected if at least one candidate matches it (per criteria above).
-      - Otherwise it is missed.
-
-    DM tolerance is in percent of injected DM. Time tolerance is in ms.
+    DM tolerance is absolute (pc/cm³).  Time tolerance is in ms.
 
     Returns dict with:
-        'true_positives': list of (candidate, matched_injection) pairs
-        'false_positives': list of candidates with no matching injection
-        'detected_injections': list of injections with at least one matching candidate
+        'true_positives': list of (candidate, matched_injection) pairs,
+            one entry per detected injection
+        'false_positives': list of candidates that did not match any injection
+        'detected_injections': list of injections matched by at least one candidate
         'missed_injections': list of injections with no matching candidate
+        'n_tp': number of detected injections (== len(detected_injections))
         'completeness': fraction of injections detected
         'fp_count': number of false positives
         'fp_per_injection': fp_count / max(1, len(injections))
     """
+    # Build all valid (candidate_idx, injection_idx, dm_err) triples within tolerance.
+    valid = []
+    for ci, c in enumerate(candidates):
+        for ii, inj in enumerate(injections):
+            dm_err = abs(c.dm - inj.dm)
+            t_err_ms = abs(c.time_s - inj.t0_s) * 1000.0
+            if dm_err <= dm_tolerance and t_err_ms <= time_tolerance_ms:
+                valid.append((ci, ii, dm_err))
+
+    # Greedy one-to-one assignment: prefer highest-SNR candidate per injection.
+    # Sort by candidate SNR descending so the brightest candidate wins each injection.
+    valid.sort(key=lambda x: -candidates[x[0]].snr)
+
+    claimed_cands = set()
+    claimed_injs = set()
     tp_list = []
-    fp_list = []
-    detected_inj_set = set()
 
-    for c in candidates:
-        matched = False
-        best_inj_idx = None
-        best_dm_err = float("inf")
-        for i, inj in enumerate(injections):
-            dm_err_pct = abs(c.dm - inj.dm) / max(1e-3, inj.dm) * 100
-            t_err_ms = abs(c.time_s - inj.t0_s) * 1000
-            if dm_err_pct <= dm_tolerance_pct and t_err_ms <= time_tolerance_ms:
-                matched = True
-                if dm_err_pct < best_dm_err:
-                    best_dm_err = dm_err_pct
-                    best_inj_idx = i
-        if matched:
-            tp_list.append((c, injections[best_inj_idx]))
-            detected_inj_set.add(best_inj_idx)
-        else:
-            fp_list.append(c)
+    for ci, ii, _ in valid:
+        if ci in claimed_cands or ii in claimed_injs:
+            continue
+        claimed_cands.add(ci)
+        claimed_injs.add(ii)
+        tp_list.append((candidates[ci], injections[ii]))
 
-    detected_injections = [injections[i] for i in sorted(detected_inj_set)]
+    fp_list = [c for ci, c in enumerate(candidates) if ci not in claimed_cands]
+    detected_injections = [injections[ii] for ii in sorted(claimed_injs)]
     missed_injections = [
-        injections[i] for i in range(len(injections)) if i not in detected_inj_set
+        injections[ii] for ii in range(len(injections)) if ii not in claimed_injs
     ]
 
     return {
@@ -100,6 +100,7 @@ def match_candidates_to_injections(
         "false_positives": fp_list,
         "detected_injections": detected_injections,
         "missed_injections": missed_injections,
+        "n_tp": len(detected_injections),
         "completeness": len(detected_injections) / max(1, len(injections)),
         "fp_count": len(fp_list),
         "fp_per_injection": len(fp_list) / max(1, len(injections)),

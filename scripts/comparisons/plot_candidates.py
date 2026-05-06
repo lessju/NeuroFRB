@@ -10,7 +10,7 @@ import pandas as pd
 def read_cand_file(path):
     """Read Heimdall-style .cand file into a pandas DataFrame."""
     cols = ['snr', 'sample_number', 'time_s', 'boxcar_log2', 'dm_idx', 'dm',
-            'members', 'first_sample', 'last_sample']
+            'members', 'first_sample', 'last_sample', 'pulse_width_samples']
     df = pd.read_csv(path, sep='\t', header=None, names=cols, comment='#')
     return df
 

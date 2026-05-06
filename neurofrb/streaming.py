@@ -28,6 +28,7 @@ import numpy as np
 from .instrument import Instrument, channel_delays_samples
 from .encoders import delta_encode
 from .matched_filters import boxcar_matched_filter_dm_scaled
+from .rfi import preprocess_filterbank
 from .sdg import SDGPlan # , run_sdg
 from neurofrb.cython.sdg import run_sdg
 
@@ -57,8 +58,6 @@ class StreamingPipelineConfig:
     detection_threshold: float = 6.0
     boxcar_widths_base: tuple = (1, 2, 4, 8)
     boxcar_smearing_factor: float = 0.1
-    dm_cluster_radius: int = 30,
-    t_cluster_radius: int = 8,
     cluster_size: int = 4
     branching_factor: int = 4
     sdg_plan: SDGPlan | None = field(default=None)
@@ -84,84 +83,6 @@ class StreamingPipelineConfig:
             )
 
 
-def _detect_candidates_in_plane(
-        mf_plane: np.ndarray,
-        dm_grid: np.ndarray,
-        threshold: float,
-        instrument: Instrument,
-        chunk_sample_offset: int,
-        valid_sample_range: tuple,
-        dm_cluster_radius: int = 30,
-        t_cluster_radius: int = 8,
-) -> list:
-    candidates = []
-    n_dm, n_t = mf_plane.shape
-    lo, hi = valid_sample_range
-
-    # Suppress warnings temporarily in case mf_plane contains NaNs
-    with np.errstate(invalid='ignore'):
-        above = mf_plane > threshold
-
-    if not above.any():
-        return candidates
-
-    # OPTIMIZATION 1: Extract indices and values instantly using the boolean mask
-    flat_idx = np.argwhere(above)
-    flat_vals = mf_plane[above]
-
-    # Sort descending
-    order = np.argsort(-flat_vals)
-    suppressed = np.zeros((n_dm, n_t), dtype=bool)
-
-    for rank in order:
-        k, t = flat_idx[rank]
-
-        if suppressed[k, t] or t < lo or t >= hi:
-            continue
-
-        # Define cluster bounding box limits
-        kk_lo = max(0, k - dm_cluster_radius)
-        kk_hi = min(n_dm, k + dm_cluster_radius + 1)
-        tt_lo = max(0, t - t_cluster_radius)
-        tt_hi = min(n_t, t + t_cluster_radius + 1)
-
-        # OPTIMIZATION 2: Extract views to avoid repeatedly typing slices
-        box_above = above[kk_lo:kk_hi, tt_lo:tt_hi]
-        box_suppressed = suppressed[kk_lo:kk_hi, tt_lo:tt_hi]
-
-        # Count members (above-threshold cells in cluster, not yet suppressed)
-        cluster_mask = box_above & ~box_suppressed
-        members = int(cluster_mask.sum())
-
-        # Find first/last sample in cluster
-        cluster_t_indices = np.where(cluster_mask.any(axis=0))[0]
-        if len(cluster_t_indices) > 0:
-            first_t = tt_lo + int(cluster_t_indices[0])
-            last_t = tt_lo + int(cluster_t_indices[-1])
-        else:
-            first_t = last_t = int(t)
-
-        snr = float(mf_plane[k, t])
-        sample_number = chunk_sample_offset + int(t)
-
-        candidates.append(Candidate(
-            snr=snr,
-            sample_number=sample_number,
-            time_s=sample_number * instrument.dt_ms * 1e-3,
-            boxcar_log2=-1,
-            dm_idx=int(k),
-            dm=float(dm_grid[k]),
-            members=members,
-            first_sample=chunk_sample_offset + first_t,
-            last_sample=chunk_sample_offset + last_t,
-        ))
-
-        # Suppress entire cluster region
-        suppressed[kk_lo:kk_hi, tt_lo:tt_hi] = True
-
-    return candidates
-
-
 def _detect_candidates_in_plane_ccl(
         mf_plane: np.ndarray,
         best_width_plane: np.ndarray,
@@ -170,6 +91,7 @@ def _detect_candidates_in_plane_ccl(
         instrument: Instrument,
         chunk_sample_offset: int,
         valid_sample_range: tuple,
+        minimum_members: int = 100
 ) -> list:
     """Find candidates using Connected Component Labeling (CCL)."""
 
@@ -213,7 +135,7 @@ def _detect_candidates_in_plane_ccl(
             continue
 
         members = int(box_mask.sum())
-        if members < 3:
+        if members < minimum_members:
             continue
 
         first_t = slc[1].start
@@ -244,6 +166,8 @@ def process_filterbank_stream(
     sigproc_reader,
     config: StreamingPipelineConfig,
     progress: bool = True,
+    zero_dm: bool = True,
+    channel_flag_sigma: float = 5.0,
 ) -> list:
     """Run the SDG pipeline on a streaming filterbank, return all candidates.
 
@@ -268,6 +192,10 @@ def process_filterbank_stream(
         if n_t < overlap + 100:
             # Final fragment too small to dedisperse usefully
             break
+
+        # Pre-dedispersion RFI mitigation (CPU, before encoding)
+        spec, _ = preprocess_filterbank(spec, zero_dm=zero_dm,
+                                        channel_flag_sigma=channel_flag_sigma)
 
         # Encode -> spike raster
         spikes = delta_encode(spec, threshold=config.encoder_threshold)

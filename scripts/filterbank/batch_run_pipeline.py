@@ -45,8 +45,11 @@ from neurofrb import (
     process_filterbank_stream,
     read_candidates_cand_format,
     write_candidates_cand_format,
+    MultiRateOrchestrator,
+    process_filterbank_stream_multirate,
 )
 from neurofrb.instrument import heimdall_dm_grid
+from neurofrb.multirate import temporal_coincidence_veto
 
 PROGRESS_FILE = "progress.json"
 # Matches e.g. CUT_A_110_inj_13_processed.fil → group 1 = CUT_A_110
@@ -215,24 +218,50 @@ def _process_one(work: tuple) -> tuple[str, bool, str | None]:
             f"[{dm_grid[0]:.1f}, {dm_grid[-1]:.1f}] pc/cm³"
         )
 
-        pipeline_cfg = StreamingPipelineConfig(
-            instrument=instr,
-            dm_grid=dm_grid,
-            chunk_samples=cfg["chunk_samples"],
-            encoder_threshold=cfg["encoder_thr"],
-            detection_threshold=cfg["threshold"],
-            boxcar_widths_base=(1, 2, 4, 8, 16, 32, 64, 128, 356, 512, 1024),
-            boxcar_smearing_factor=cfg["boxcar_smearing"],
-            cluster_size=cfg["cluster_size"],
-            branching_factor=cfg["branching_factor"],
-            dm_cluster_radius=16,
-            t_cluster_radius=64,
-        )
-
         t0 = time.time()
-        candidates = process_filterbank_stream(
-            reader, pipeline_cfg, progress=cfg["verbose"]
-        )
+        if cfg["multi_rate"]:
+            orchestrator = MultiRateOrchestrator(
+                instrument=instr,
+                dm_grid=dm_grid,
+                scrunch_factors=cfg["scrunch_factors"],
+                cluster_size=cfg["cluster_size"],
+                branching_factor=cfg["branching_factor"],
+                encoder_threshold=cfg["encoder_thr"],
+                detection_threshold=cfg["threshold"],
+                boxcar_widths_base=(1, 2, 4, 8, 16, 32, 64, 128, 256, 512),
+                boxcar_smearing_factor=cfg["boxcar_smearing"]
+            )
+            candidates = process_filterbank_stream_multirate(
+                reader, orchestrator,
+                chunk_samples=cfg["chunk_samples"],
+                progress=cfg["verbose"],
+                zero_dm=cfg["zero_dm"],
+                channel_flag_sigma=cfg["channel_flag_sigma"],
+                veto_window_ms=cfg["veto_window_ms"],
+                veto_min_dm_index_span=cfg["veto_min_dm_span"],
+            )
+        else:
+            pipeline_cfg = StreamingPipelineConfig(
+                instrument=instr,
+                dm_grid=dm_grid,
+                chunk_samples=cfg["chunk_samples"],
+                encoder_threshold=cfg["encoder_thr"],
+                detection_threshold=cfg["threshold"],
+                boxcar_widths_base=(1, 2, 4, 8, 16, 32, 64, 128, 356, 512, 1024),
+                boxcar_smearing_factor=cfg["boxcar_smearing"],
+                cluster_size=cfg["cluster_size"],
+                branching_factor=cfg["branching_factor"]
+            )
+            candidates = process_filterbank_stream(
+                reader, pipeline_cfg, progress=cfg["verbose"],
+                zero_dm=cfg["zero_dm"],
+                channel_flag_sigma=cfg["channel_flag_sigma"],
+            )
+            candidates = temporal_coincidence_veto(
+                candidates,
+                window_ms=cfg["veto_window_ms"],
+                min_dm_index_span=cfg["veto_min_dm_span"],
+            )
         elapsed = time.time() - t0
 
         write_candidates_cand_format(candidates, str(output_cand))
@@ -291,6 +320,21 @@ def main() -> None:
                         help="SDG branching factor (default: %(default)s)")
     parser.add_argument("--boxcar-smearing", type=float, default=0.1,
                         help="Boxcar DM smearing factor (default: %(default)s)")
+    parser.add_argument("--multi-rate", action="store_true",
+                        help="Use multi-rate (time-scrunching) orchestrator")
+    parser.add_argument("--scrunch-factors", type=int, nargs="+", default=None,
+                        metavar="S",
+                        help="Explicit scrunch factors; default: auto-derived")
+    # RFI mitigation
+    parser.add_argument("--zero-dm", action="store_true",
+                        help="Enable zero-DM subtraction (disabled by default; "
+                             "attenuates FRBs at DM < ~50 pc/cm³)")
+    parser.add_argument("--channel-flag-sigma", type=float, default=5.0,
+                        help="Channel flagging MAD threshold (0 to disable, default 5.0)")
+    parser.add_argument("--veto-window-ms", type=float, default=100.0,
+                        help="Temporal coincidence veto window in ms (default 100.0)")
+    parser.add_argument("--veto-min-dm-span", type=int, default=500,
+                        help="Min DM index span in veto window to trigger (default 500)")
 
     # Run control
     parser.add_argument("--force", action="store_true",
@@ -382,6 +426,12 @@ def main() -> None:
         "cluster_size": args.cluster_size,
         "branching_factor": args.branching_factor,
         "boxcar_smearing": args.boxcar_smearing,
+        "multi_rate": args.multi_rate,
+        "scrunch_factors": args.scrunch_factors,
+        "zero_dm": args.zero_dm,
+        "channel_flag_sigma": args.channel_flag_sigma,
+        "veto_window_ms": args.veto_window_ms,
+        "veto_min_dm_span": args.veto_min_dm_span,
         "verbose": args.verbose,
     }
 

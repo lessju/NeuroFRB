@@ -74,6 +74,7 @@ def _serialise_result(match_result: dict, n_cands: int) -> dict:
         })
     return {
         "n_candidates": n_cands,
+        "n_tp": match_result["n_tp"],
         "completeness": match_result["completeness"],
         "fp_count": match_result["fp_count"],
         "true_positives": tps,
@@ -99,8 +100,8 @@ def _plot_comparison(subdir: Path, injections: list, sdg_res: dict,
     inj_dms = [inj.dm for inj in injections]
     dm_min, dm_max = min(inj_dms), max(inj_dms)
     ax.plot([dm_min, dm_max], [dm_min, dm_max], "k--", alpha=0.4, lw=1)
-    for label, res, col in [("SDG", sdg_res, _COLORS["sdg"]),
-                             ("Heimdall", heim_res, _COLORS["heimdall"])]:
+    for label, res, col in [("Heimdall", heim_res, _COLORS["heimdall"]),
+                            ("SDG", sdg_res, _COLORS["sdg"])]:
         if res is None:
             continue
         if res["true_positives"]:
@@ -126,7 +127,7 @@ def _plot_comparison(subdir: Path, injections: list, sdg_res: dict,
         zorder=5, label="Injections", alpha=0.9,
     )
     for label, res, col in [("Heimdall", heim_res, _COLORS["heimdall"]),
-                            ( "SDG", sdg_res, _COLORS["sdg"])]:
+                            ("SDG", sdg_res, _COLORS["sdg"])]:
         if res is None:
             continue
         # TPs: filled
@@ -174,8 +175,8 @@ def _plot_comparison(subdir: Path, injections: list, sdg_res: dict,
 
     # --- Panel 4: FP SNR histogram ---
     ax = axes[1, 1]
-    for label, res, col in [("SDG", sdg_res, _COLORS["sdg"]),
-                             ("Heimdall", heim_res, _COLORS["heimdall"])]:
+    for label, res, col in [("Heimdall", heim_res, _COLORS["heimdall"]),
+                            ("SDG", sdg_res, _COLORS["sdg"])]:
         if res is None:
             continue
         fp_snrs = [c["snr"] for c in res["false_positives"]]
@@ -239,8 +240,8 @@ def process_subdir(subdir: Path, dm_tol_pct: float, time_tol_ms: float,
 
     _plot_comparison(subdir, injections, sdg_ser, heim_ser, subdir / "comparison.png")
 
-    tp_sdg = len(sdg_ser["true_positives"])
-    tp_h = len(heim_ser["true_positives"]) if heim_ser else "—"
+    tp_sdg = sdg_ser["n_tp"]
+    tp_h = heim_ser["n_tp"] if heim_ser else "—"
     fp_h = heim_ser["fp_count"] if heim_ser else "—"
     print(
         f"  {subdir.name}: "
@@ -259,9 +260,9 @@ def main() -> None:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("output_dir",
                         help="batch_run_pipeline output directory")
-    parser.add_argument("--dm-tol-pct", type=float, default=5.0,
-                        help="DM match tolerance in %% of injected DM (default: %(default)s)")
-    parser.add_argument("--time-tol-ms", type=float, default=50.0,
+    parser.add_argument("--dm-tol", type=float, default=50.0,
+                        help="DM match tolerance in pc/cm³ (default: %(default)s)")
+    parser.add_argument("--time-tol-ms", type=float, default=200.0,
                         help="Time match tolerance in ms (default: %(default)s)")
     parser.add_argument("--force", action="store_true",
                         help="Reprocess subdirs that already have comparison.json")
@@ -280,7 +281,7 @@ def main() -> None:
     print(f"Found {len(subdirs)} subdirectory/ies in {out_root}")
     n_done = 0
     for sub in subdirs:
-        if process_subdir(sub, args.dm_tol_pct, args.time_tol_ms, args.force):
+        if process_subdir(sub, args.dm_tol, args.time_tol_ms, args.force):
             n_done += 1
 
     print(f"\nProcessed {n_done} file(s). Run aggregate_comparisons.py for global plots.")

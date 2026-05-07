@@ -1,0 +1,381 @@
+# NeuroFRB: Neuromorphic FRB Detection Pipeline — Architecture and Methods
+
+## 1. Overview
+
+NeuroFRB is a real-time Fast Radio Burst (FRB) detection pipeline designed for deployment on neuromorphic hardware. The core compute-intensive stages — spike encoding, incoherent dedispersion, and matched filtering — map directly onto the spiking neural network (SNN) execution model of chips such as Intel Loihi 2 and SpiNNaker 2. Post-detection candidate management runs on conventional CPU cores co-located with the neuromorphic device.
+
+The pipeline ingests a raw filterbank stream (power spectrogram, shape `[n_chan × n_t]`) and produces a list of FRB candidates characterised by dispersion measure (DM), arrival time, signal-to-noise ratio (SNR), pulse width, and cluster size.
+
+---
+
+## 2. Pipeline Algorithm
+
+The cold-plasma dispersion law relates the arrival time of a radio pulse at frequency $f$ to its DM via:
+
+$$\Delta t(f) = K_\mathrm{DM} \cdot \mathrm{DM} \left( \frac{1}{f^2} - \frac{1}{f_\mathrm{top}^2} \right) \quad \mathrm{[ms]}$$
+
+where $f$ and $f_\mathrm{top}$ are in MHz, $K_\mathrm{DM} = 4.149 \times 10^6 \ \mathrm{MHz^2 \, pc^{-1} \, cm^3 \, ms}$, and $f_\mathrm{top}$ is the top-of-band reference frequency. The total band sweep from bottom to top of band is:
+
+$$\Delta t_\mathrm{sweep}(\mathrm{DM}) = K_\mathrm{DM} \cdot \mathrm{DM} \left( \frac{1}{f_\mathrm{bot}^2} - \frac{1}{f_\mathrm{top}^2} \right) \quad \mathrm{[ms]}$$
+
+This quantity governs the minimum overlap required between consecutive processing chunks and grows steeply at low centre frequencies.
+
+### 2.1 DM Trial Grid
+
+Trial DMs follow the Heimdall/dedisp quasi-geometric spacing. Adjacent trials are separated by the DM step at which the total dispersive broadening across the band remains within a tolerance factor $\tau$ of the intrinsic pulse width $t_i$. The recurrence is:
+
+$$\mathrm{DM}_{i+1} = \frac{b^2 \, \mathrm{DM}_i + \sqrt{-a^2 b^2 \mathrm{DM}_i^2 + (a^2 + b^2)C}}{a^2 + b^2}$$
+
+where $a = 8.3 \, \Delta f / f_c^3$, $b^2 = a^2 N_\mathrm{chan}^2 / 16$, $C = (\delta t^2 + t_i^2)(\tau^2 - 1)$, with $\Delta f$ the channel width in MHz, $f_c$ the band centre in GHz, and $\delta t$ the sampling interval. The DM step grows roughly linearly with DM. Instrument-specific trial counts and spacings are given in Section 4.
+
+### 2.2 Pre-Processing (CPU)
+
+Pre-processing runs on the host CPU before data reaches the neuromorphic chip. It is optional and operates on the raw `[n_chan × n_t]` power array.
+
+**Channel flagging.** Channels whose time-averaged variance is a statistical outlier are identified and replaced by the per-time mean of surviving channels. Robustness against a small number of very bright channels is achieved with the median absolute deviation (MAD):
+
+$$\hat{\sigma}_\mathrm{MAD} = 1.4826 \cdot \mathrm{median}\bigl( | \sigma_c^2 - \tilde{\sigma}^2 | \bigr)$$
+
+where $\sigma_c^2$ is the time-averaged variance of channel $c$ and $\tilde{\sigma}^2$ is the median variance. A channel is flagged if $\sigma_c^2 > \tilde{\sigma}^2 + \kappa \hat{\sigma}_\mathrm{MAD}$, with $\kappa$ a configurable sensitivity threshold.
+
+**Zero-DM subtraction.** Broadband impulsive RFI appears simultaneously in all channels (DM = 0) and is removed by subtracting the instantaneous cross-channel mean:
+
+$$s_c(t) \leftarrow s_c(t) - \frac{1}{N_\mathrm{chan}} \sum_{c'=1}^{N_\mathrm{chan}} s_{c'}(t)$$
+
+This filter attenuates genuine FRBs at low DM, where the dispersive delay across the band is smaller than the pulse width, so it is applied selectively.
+
+### 2.3 Spike Encoding (On-Chip)
+
+The encoding layer converts the continuous-valued power spectrogram into a binary spike raster compatible with SNN processing. Each channel is independently z-score normalised:
+
+$$z_c(t) = \frac{s_c(t) - \mu_c}{\sigma_c}$$
+
+where $\mu_c$ and $\sigma_c$ are the mean and standard deviation of channel $c$ over the current processing chunk. A spike is emitted when the normalised signal exceeds a threshold $\theta$:
+
+$$x_c(t) = \begin{cases} 1 & z_c(t) > \theta \\ 0 & \text{otherwise} \end{cases}$$
+
+The spike rate decreases monotonically with $\theta$: for Gaussian noise, the fraction of samples that exceed $\theta$ is $\tfrac{1}{2}\mathrm{erfc}(\theta/\sqrt{2})$. The threshold is chosen to balance sensitivity (more spikes retain more signal) against processing load (fewer spikes reduce router and memory bandwidth on the neuromorphic chip).
+
+On neuromorphic hardware, encoding maps to a single integrate-and-fire (IAF) neuron per channel, with a bias proportional to $\mu_c$ and a firing threshold at $\theta \sigma_c$. In the multi-rate architecture, each scrunch band maintains its own encoder population operating at its scrunched time resolution; the encoders accumulate $S$ consecutive native samples before evaluating the threshold.
+
+### 2.4 SDG Dedispersion (On-Chip)
+
+#### 2.4.1 Problem Statement
+
+Incoherent dedispersion for DM trial $d$ computes the channel-coherent sum:
+
+$$y_d(t) = \sum_{c=0}^{N_\mathrm{chan}-1} x_c\!\left(t - \delta_c(d)\right)$$
+
+where $\delta_c(d) = \lfloor \Delta t(f_c, d) / \delta t \rceil \geq 0$ is the integer-rounded dispersive delay (in samples) of channel $c$ at DM $d$ relative to the top channel, and $x_c(t)$ is the spike raster. Lower-frequency channels arrive later, so $\delta_c$ is positive and the sum looks *backward* in time — each channel contributes the sample it received $\delta_c$ steps ago, which is available in the ring buffer. Computing this directly for all $N_\mathrm{DM}$ trial DMs costs $O(N_\mathrm{chan} \times N_\mathrm{DM})$ additions per time step. For a realistic pipeline ($N_\mathrm{chan} \sim 10^3$, $N_\mathrm{DM} \sim 10^3$–$10^4$), this is too expensive for real-time operation on chip.
+
+#### 2.4.2 Existing Algorithms and Their Limitations for Neuromorphic Hardware
+
+Two tree-based algorithms achieve $O(N_\mathrm{chan} \log N_\mathrm{chan})$ additions per time step by factoring the sum hierarchically.
+
+**Taylor tree (de-dispersion tree).** Each node at level $\ell$ accumulates the outputs of two children shifted by $2^\ell$ samples. This achieves exact, smearing-free dedispersion. However, the inter-node delay at level $\ell$ must equal exactly $2^\ell$ native samples, so the DM step size at each level is fixed by the channel geometry and the tree level; only DM trials whose integer delays form a strict base-2 ladder are natively supported. In practice, an arbitrary DM grid requires interpolation or re-gridding, introducing either approximation or overhead. The tree is always binary (depth $\log_2 N_\mathrm{chan}$), producing deep pipelines with many inter-level spike transmissions and higher latency.
+
+**FDMT (Fast Dispersion Measure Transform).** FDMT supports arbitrary DM grids but computes inter-band delays that are not generally integer multiples of $\delta t$. It resolves fractional delays by distributing each input spike across two adjacent output time slots using linear interpolation — each spike contributes to *two* output cells per DM trial. On neuromorphic hardware, this doubles the effective spike rate at every tree level, compounding through the pipeline and eroding the sparse-spike advantage that makes SNN dedispersion energy-efficient. FDMT is well-suited to CPU/GPU implementations that work with dense arrays; it is poorly matched to the event-driven model of neuromorphic hardware.
+
+#### 2.4.3 The SDG Algorithm
+
+The Sparse Delay-line Graph (SDG) achieves $O(N_\mathrm{chan} \log N_\mathrm{chan})$ additions per time step, supports an *arbitrary* DM trial grid (including the quasi-geometric Heimdall grid of Section 2.1), and preserves the **no-smearing property**: each input spike contributes to exactly one output cell per DM trial, at every level of the tree.
+
+**The no-smearing property.** The delays $\delta_c(d)$ are integer by definition (equation above). Within a level-$\ell$ subtree that spans a sub-band $[f_a, f_b]$, the required inter-node delay for DM trial $d$ is:
+
+$$\tau(d) = \lfloor K_\mathrm{DM} \cdot d \cdot (f_a^{-2} - f_b^{-2}) / \delta t \rceil \in \mathbb{Z}^+$$
+
+Because every delay is an exact integer, each spike is shifted by a deterministic whole number of time steps. There is no fractional component to distribute across adjacent time slots; the spike lands in exactly one output cell. This is the precise sense in which SDG is smearing-free: it computes the same integer-delay sum as a direct implementation of the dedispersion equation, but in $O(\log N_\mathrm{chan})$ tree levels rather than $O(N_\mathrm{chan})$ direct terms.
+
+**Cluster partitioning (leaf level).** Channels are grouped into contiguous clusters of $C$ channels. Within each cluster, the range of dispersive delays is small enough that only a handful of distinct integer delays arise. The leaf cluster neuron for sub-DM trial $d$ reads channel $c$ at delay $\delta_c(d) - \delta_{c_0}(d)$ relative to the cluster reference channel $c_0$ and sums the $C$ shifted inputs. This is the only level that requires direct channel access; all subsequent levels operate on cluster-level aggregates.
+
+**Tree propagation (internal levels).** Cluster outputs are fed into a multi-level aggregation tree with branching factor $B$. At each level, a node combines the outputs of $B$ children that span adjacent sub-bands:
+
+$$y_{n,d}(t) = \sum_{i=0}^{B-1} y_{k_i, d_i}\!\left(t + \tau_i(n, d)\right)$$
+
+where $\tau_i(n, d)$ is the integer inter-band delay for trial $d$ at child $k_i$. The number of tree levels above the leaf is:
+
+$$L = \left\lceil \log_B N_\mathrm{clusters} \right\rceil, \quad N_\mathrm{clusters} = N_\mathrm{chan} / C$$
+
+The root-level outputs are the fully dedispersed time series $y_d(t)$, one per DM trial.
+
+**Complexity.** Each internal node performs $B$ additions per DM trial per time step, and there are $N_\mathrm{DM} \times L$ internal nodes in total (summed across all tree levels). The total arithmetic cost is:
+
+$$O\!\left(N_\mathrm{DM} \times B \times \left\lceil \log_B \frac{N_\mathrm{chan}}{C} \right\rceil\right) \text{ additions per time step}$$
+
+plus $O(N_\mathrm{chan} \times C)$ for the leaf level. For $N_\mathrm{chan} = 1024$, $C = 4$, $B = 8$, this is approximately $3 N_\mathrm{DM}$ tree levels, each costing $8 N_\mathrm{DM}$ additions — $24 N_\mathrm{DM}$ additions total for the tree, versus $1024 N_\mathrm{DM}$ for direct computation.
+
+The branching factor $B$ controls the depth-vs-fanin tradeoff. Large $B$ gives a shallower tree (fewer inter-level spike transmissions, lower latency) at the cost of more synapses per node. Small $B$ gives deeper trees (more levels, more transmissions) with simpler node structure. On neuromorphic chips where synapse tables are substantially cheaper than inter-core communication, larger $B$ is preferred.
+
+#### 2.4.4 SNN Mapping
+
+The SDG maps onto standard SNN primitives with no approximation:
+
+- **Ring buffer = neuron state.** Each SDG node stores its output history in a ring buffer of depth equal to the maximum delay any parent will request. On neuromorphic hardware, this is the neuron's internal state memory — a buffer already present in the hardware model.
+- **Integer delay = synaptic delay.** Each synapse from child to parent carries a configurable integer delay $\tau_i$. Both SpiNNaker 2 and Loihi 2 support configurable per-synapse delays as a native hardware feature. The parent neuron reads the child's history entry from $\tau_i$ timesteps ago by using a delayed synaptic connection — no additional mechanism required.
+- **Accumulation = membrane integration.** Summing the $B$ delayed inputs is the standard leaky integrate-and-fire accumulation step (here with unit weights and no leak).
+
+**Fan-in / fan-out per neuron:**
+
+| Layer | Fan-in | Fan-out |
+|---|---|---|
+| Encoding (IAF) | 1 (raw channel sample) | 1 (leaf cluster) |
+| Leaf cluster | $C$ (channels) | $B$ (history buffer reads by level-1 parents) |
+| Internal node | $B$ (child nodes) | $B$ (history buffer reads by parent nodes) |
+| Root node | $B$ (child nodes) | $|\mathcal{W}|$ (the dedispersed series is read at $W$ successive times for each boxcar width $W$) |
+
+The history buffer depth $d_n$ at node $n$ is the maximum inter-level delay applied by any of its $B$ parents:
+
+$$d_n = \max_{p : n \in \text{children}(p)} \tau_{n \to p}(d_\mathrm{max})$$
+
+This depth, summed over all nodes, dominates on-chip memory (Section 4).
+
+### 2.5 Multi-Rate Architecture
+
+#### 2.5.1 Motivation
+
+Intra-channel dispersion smearing broadens each pulse within a single frequency channel by:
+
+$$\tau_\mathrm{smear}(\mathrm{DM}) = K_\mathrm{DM} \cdot \mathrm{DM} \cdot \frac{\Delta f}{f_c^3} \quad \mathrm{[ms]}$$
+
+where $\Delta f$ is the channel width and $f_c$ the channel centre frequency, both in MHz. When $\tau_\mathrm{smear}$ exceeds the native sample time $\delta t$, the pulse is unresolvable at native resolution. A matched filter of width $\tau_\mathrm{smear}/\delta t$ must be applied to recover the pulse, but this accumulates $\tau_\mathrm{smear}/\delta t$ noise samples for every signal sample. Because SNR scales as $W^{-1/2}$ for a boxcar of width $W > W_\mathrm{pulse}$, the sensitivity degrades as $(\tau_\mathrm{smear}/\delta t)^{1/2}$.
+
+The smearing scale grows as $\tau_\mathrm{smear} \propto \mathrm{DM} / f_c^3$: it is severe at low centre frequencies and high DM, and mild at high frequencies and low DM. A single time resolution is therefore suboptimal across the full DM search range.
+
+#### 2.5.2 Time-Scrunching
+
+The solution is to match the time resolution to the smearing scale at each DM. For a DM range where $\tau_\mathrm{smear} \approx S \cdot \delta t$, averaging $S$ consecutive native samples before encoding reduces the smeared pulse to approximately 1 scrunched sample, making it resolvable by the matched filter. The SNR gain over native-resolution processing of the same DM range is $\sqrt{S}$.
+
+Scrunch bands are defined by the DM boundaries at which intra-channel smearing equals successive powers of 2 in sample units:
+
+$$\tau_\mathrm{smear}(\mathrm{DM}_k) = 2^k \cdot \delta t$$
+
+Band $k$ uses scrunch factor $S_k = 2^k$ and covers DMs in $[\mathrm{DM}_{k-1}, \mathrm{DM}_k)$. The number of bands and their DM boundaries are instrument-dependent (Section 4).
+
+#### 2.5.3 Hardware Realisation
+
+Each scrunch band runs an independent SDG tree at its own scrunched rate $\delta t_S = S \cdot \delta t$. The trees operate in parallel: the raw data stream is broadcast to all encoder populations simultaneously. On neuromorphic hardware, parallelism is natural — each band maps to an independent neural population with its own time-constant parameter. Candidate times at the scrunched rate are converted back to native samples before cross-band merging (Section 2.8).
+
+### 2.6 Matched Filtering (On-Chip)
+
+Following dedispersion, each dedispersed time series $y_d(t)$ is passed through a bank of boxcar matched filters of varying widths $W$. The SNR for width $W$ at time $t$ is:
+
+$$\mathrm{SNR}_d(t, W) = \frac{\displaystyle\sum_{t'=t}^{t+W-1} y_d(t') - \mu_d W}{\sigma_d \sqrt{W}}$$
+
+where $\mu_d$ and $\sigma_d$ are the mean and noise standard deviation of $y_d$. The noise is estimated robustly from the MAD of the dedispersed series: $\sigma_d = 1.4826 \cdot \mathrm{median}(|y_d - \tilde{y}_d|)$. The output SNR plane retains the maximum over all tested widths:
+
+$$\mathrm{SNR}_d(t) = \max_{W \in \mathcal{W}} \, \mathrm{SNR}_d(t, W)$$
+
+**DM-scaled width set.** Because the SDG accumulates rounding errors at each tree level (up to $\delta t / 2$ per level), the effective pulse width at the root slightly exceeds the physical pulse width. The set $\mathcal{W}$ is therefore extended at high DM to include widths proportional to the dispersive sweep, ensuring coverage of artificially broadened pulses. The base width set and the DM-scaling coefficient are configurable parameters (Section 4).
+
+**Hardware mapping.** Each boxcar is computed as a running sum using a binary partial-sum tree with $\log_2 W$ stages. Fan-in at each summation node = 2; fan-out = 2. The depth of the matched-filter layer scales logarithmically with the maximum tested width.
+
+### 2.7 Candidate Detection
+
+A detection is declared at position $(d, t)$ in the SNR plane when $\mathrm{SNR}_d(t) > \Theta$ for a configurable detection threshold $\Theta$. The above-threshold binary mask is morphologically closed to bridge small gaps caused by integer-delay quantisation across adjacent DM trials, then connected-component labelling (CCL) identifies contiguous islands in the 2D DM–time plane.
+
+Each island is characterised by its peak SNR and location $(d^\star, t^\star)$, the DM grid value $\mathrm{DM}_{d^\star}$, the corresponding arrival time, the boxcar width $W^\star$ achieving peak SNR, and the island area in pixels (a proxy for detection confidence).
+
+**Hardware mapping.** Thresholding is a per-neuron comparison, trivial on any neuromorphic device. Full CCL requires global connectivity across the 2D plane, which does not map efficiently onto local neuromorphic routing fabrics. On-chip, it is approximated by lateral inhibition (non-maximum suppression): output neurons suppress neighbours within a radius matching the expected island size, propagating only local maxima. This is sufficient for well-separated detections; the full software CCL is applied on the CPU for quality (Section 2.8). The inhibitory fan-out per neuron scales with the suppression radius.
+
+### 2.8 Post-Processing (CPU)
+
+**CCL (full quality).** Candidate islands from the on-chip approximation are re-analysed in software using full connected-component labelling on the CPU, allowing accurate characterisation of overlapping or complex islands.
+
+**Cross-band candidate merging.** A bright FRB triggers sidelobe detections in bands adjacent to its true DM band, because the SDG's integer-delay rounding causes leakage across the DM grid. Sidelobe candidates are merged using a greedy SNR-sorted algorithm: candidates are processed in descending SNR order; each un-seeded candidate absorbs all other candidates within configurable DM and time tolerances. The highest-SNR candidate is retained as the group representative.
+
+**Temporal coincidence veto.** Broadband RFI produces simultaneous detections across the full DM axis, while a genuine FRB is concentrated within a narrow DM range determined by its true DM and the SDG sidelobe extent. Candidates within a sliding time window are examined; if the span of DM trial indices in the window exceeds a fraction of the full DM trial grid, all candidates in that window are vetoed. The threshold fraction is chosen so that the wide DM spread of full-band RFI is vetoed while the narrow DM spread of FRB sidelobes is not.
+
+**Candidate matching (evaluation only).** For offline evaluation against known injections, candidates are matched to injections using one-to-one greedy assignment sorted by candidate SNR. Each injection and each candidate is claimed at most once, ensuring the number of true positives cannot exceed the number of injections.
+
+---
+
+## 3. Design Decisions
+
+**Why SDG rather than FDMT or Taylor tree?**
+FDMT distributes each spike across two output time slots to handle fractional delays. On neuromorphic hardware, this doubles the effective spike rate per tree level, compounding through the pipeline and negating the energy advantage of sparse spiking. The Taylor tree is smearing-free but is restricted to a binary tree and a power-of-2-spaced DM grid, limiting both the achievable depth-vs-latency tradeoff and the DM grid flexibility. The SDG achieves smearing-free dedispersion with an arbitrary DM grid and configurable branching factor, enabling shallow trees and Heimdall-compatible quasi-geometric DM grids simultaneously.
+
+**Why incoherent rather than coherent dedispersion?**
+Coherent dedispersion requires phase-preserving voltage data and per-DM-trial complex heterodyne operations. Neither the data format (intensity filterbank) nor the SNN execution model is suited to this. Incoherent dedispersion on power data is natively compatible with the spike encoding framework and is the standard approach in real-time FRB search pipelines.
+
+**Why multi-rate rather than single-rate?**
+Intra-channel smearing scales as $\mathrm{DM} / f_c^3$, which is severe at low centre frequencies. A single time resolution can recover the optimal SNR only for pulses whose intrinsic width equals the smearing scale; all other DMs lose sensitivity. Multi-rate scrunching adapts the time resolution to the smearing at each DM, recovering $\sqrt{S}$ in SNR at scrunch factor $S$ relative to single-rate processing. The gain compounds with DM and is most important at low centre frequencies where smearing is largest.
+
+**Why is CCL on the CPU rather than on-chip?**
+Full CCL requires global connectivity across the 2D DM–time plane, which does not map onto the local routing fabrics of current neuromorphic chips. The on-chip lateral inhibition approximation fails when two events overlap in the DM–time plane (e.g. simultaneous RFI and FRB). The CPU CCL step costs negligible latency relative to the multi-second chunk duration imposed by the dispersive sweep.
+
+**Branching factor tradeoff.**
+The branching factor $B$ controls the depth-vs-fanin tradeoff: larger $B$ yields shallower trees (fewer inter-level transmissions, lower latency, less cumulative integer-delay rounding error) but higher per-node fan-in (more synapses per neuron). On chips where synapse tables are cheaper than inter-core communication — which is the case for both SpiNNaker 2 and Loihi 2 — large $B$ is preferred. The exact optimum depends on the ratio of synapse cost to communication cost for a given chip, and should be tuned at deployment time.
+
+---
+
+## 4. Instrument Configurations
+
+### 4.1 Northern Cross (Medicina, Italy — P-band, ~408 MHz)
+
+#### 4.1.1 Parameters
+
+| Parameter | Value |
+|---|---|
+| Centre frequency | ~408 MHz |
+| Bandwidth | 16 MHz |
+| Number of channels | 1024 |
+| Channel width | ~15.6 kHz |
+| Native time resolution | 0.138 ms |
+| DM search range | 10 – 3000 pc cm⁻³ |
+
+#### 4.1.2 Search Parameters
+
+| Parameter | Value | Notes |
+|---|---|---|
+| SDG cluster size $C$ | 4 | Matches SpiNNaker 2 QPE tile |
+| SDG branching factor $B$ | 8 | 3-level tree for 256 clusters |
+| Encoding threshold $\theta$ | 1.0$\sigma$ | ~16% spike rate |
+| Detection threshold $\Theta$ | 8$\sigma$ | |
+| CCL closing element | 9 × 9 | Bridges inter-trial gaps |
+| Minimum island members | 50 | |
+| Boxcar base widths $\mathcal{W}_\mathrm{base}$ | {1,2,4,…,512} samples | |
+| DM-scale smearing factor $\alpha$ | 0.1 | Sets $W_\mathrm{max}$ growth with DM |
+| Merge DM tolerance | 20 pc cm⁻³ | Cross-band sidelobe merging |
+| Merge time tolerance | 200 ms | |
+| Veto time window | 100 ms | |
+| Veto DM-span threshold | 500 DM indices | ~15% of full grid |
+| Channel flagging $\kappa$ | 5 | |
+
+#### 4.1.3 DM Trial Grid
+
+Using the Heimdall/dedisp recurrence with smearing tolerance $\tau = 1.05$ and nominal pulse width $t_i = 40 \, \mu\mathrm{s}$, the grid contains **3435 trials** over 10–3000 pc cm⁻³. The spacing grows from ~0.09 pc cm⁻³ at DM = 10 to ~3.7 pc cm⁻³ at DM = 2500. The fine spacing at low DM reflects the 408 MHz centre frequency: the smearing per unit DM is $K_\mathrm{DM} \cdot \Delta f / f_c^3 \propto f_c^{-3}$, which is $(1420/408)^3 \approx 42$ times larger per pc cm⁻³ at 408 MHz than at 1.4 GHz. More smearing per DM unit means smaller DM steps are required to keep the inter-trial broadening within the tolerance $\tau$, hence more trials over the same DM range.
+
+The temporal coherence length (band sweep at maximum DM) is:
+
+$$\Delta t_\mathrm{sweep}(3000) \approx 5870 \ \mathrm{ms} \approx 42{,}500 \ \mathrm{native\ samples}$$
+
+This is the minimum overlap between successive processing chunks. At 1.4 GHz with the same 16 MHz bandwidth the equivalent value is ~140 ms. The large sweep dominates the memory and latency budget of the Northern Cross pipeline.
+
+#### 4.1.4 Scrunch Bands
+
+| Band | $S$ | $\delta t_S$ (ms) | DM range (pc cm⁻³) | DM trials |
+|---|---|---|---|---|
+| 0 | 1 | 0.138 | 10 – 145 | 1028 |
+| 1 | 2 | 0.276 | 145 – 289 | 525 |
+| 2 | 4 | 0.552 | 289 – 578 | 551 |
+| 3 | 8 | 1.104 | 578 – 1157 | 559 |
+| 4 | 16 | 2.208 | 1157 – 2313 | 560 |
+| 5 | 32 | 4.416 | 2313 – 3000 | 211 |
+
+At DM = 1650 pc cm⁻³ (within Band 4, $S = 16$), intra-channel smearing is $\tau_\mathrm{smear} \approx 1.57$ ms ($\approx 11$ native samples, $\approx 0.7$ scrunched samples). The SNR gain of Band 4 relative to single-rate processing at this DM is $\sqrt{16} = 4\times$.
+
+#### 4.1.5 Real-Time Clock Constraint
+
+For real-time operation, the neuromorphic chip must complete one timestep of the Band-$k$ pipeline within $\delta t_k = S_k \times 0.138$ ms. The most demanding band is Band 0 ($S = 1$, $\delta t = 138$ µs).
+
+**Compute check.** Band 0 contains 37,987 SDG neurons. Distributed across 152 SpiNNaker 2 cores, each core handles ~250 neurons. At 300 MHz, 250 neuron updates require ~10 µs — well within 138 µs. The bottleneck is not arithmetic but synchronization.
+
+**SpiNNaker 2 synchronization constraint.** SpiNNaker 2 uses a global barrier at the end of every timestep to guarantee spike delivery before the next step begins. The minimum achievable timestep with global synchronization is approximately 200–500 µs (router propagation latency across the chip mesh), **exceeding the 138 µs requirement of Band 0**. Mitigation options:
+
+- *Raise minimum scrunch factor to $S = 2$*: $\delta t = 276$ µs, within the synchronization window. Sacrifices sensitivity for DMs 10–145 pc cm⁻³.
+- *Quasi-asynchronous local operation*: Process Band 0 within a single QPE tile using local message-passing, bypassing the global barrier. Non-standard but has been demonstrated on SpiNNaker (original).
+- *FPGA front-end for Band 0*: An FPGA handles native-rate dedispersion up to DM ≈ 145 pc cm⁻³; SpiNNaker 2 handles Bands 1–5.
+
+Bands 1–5 ($\delta t \geq 276$ µs) are within reach of standard SpiNNaker 2 synchronization.
+
+**Loihi 2.** Loihi 2's neurocore fabric uses configurable per-timestep scheduling without a global barrier. Timesteps as short as a few microseconds are achievable. The 138 µs requirement of Band 0 is comfortably within Loihi 2's capability; all six bands can run in real time.
+
+#### 4.1.6 Resource Utilisation
+
+The full 6-band pipeline (encoding + SDG trees, excluding matched filter and detection) requires:
+
+| Resource | Value |
+|---|---|
+| Total encoding neurons | 6 144 |
+| Total SDG neurons | 124 680 |
+| Total SDG synapses | 925 956 |
+| History buffer (16-bit) | 38.5 MB |
+| Spike input buffer (1-byte) | 39 KB |
+| SDG neuron/synapse memory | 9.4 MB |
+| **Total on-chip memory** | **~47.6 MB** |
+
+Per-band breakdown:
+
+| Band ($S$) | SDG neurons | SDG synapses | History (MB) |
+|---|---|---|---|
+| 1 | 37 987 | 283 708 | 8.77 |
+| 2 | 19 566 | 145 096 | 6.83 |
+| 4 | 20 270 | 150 628 | 7.10 |
+| 8 | 20 595 | 153 152 | 7.22 |
+| 16 | 20 632 | 153 464 | 7.23 |
+| 32 | 5 630 | 39 908 | 1.39 |
+
+The matched filter and detection layers add approximately 9 000 neurons and 20 000 synapses.
+
+**Current limitations.**
+
+*History buffer memory.* The 38.5 MB history buffer is the dominant cost. Each tree node stores up to $d_n$ samples (Section 2.4.4), and $d_n \propto K_\mathrm{DM} \cdot \mathrm{DM} / f_c^2$. At 408 MHz the delays per unit DM are $(1420/408)^2 \approx 12\times$ larger than at 1.4 GHz, so the buffer is 12× larger than a comparable high-frequency pipeline for the same DM search range. Band 0 alone requires 8.77 MB, exceeding the local SRAM of any single neuromorphic core and requiring DRAM offload or distributed storage across cores.
+
+*Processing chunk size.* The 42,500-sample minimum overlap (5.87 s) forces chunk sizes of 60,000–100,000 samples (8–14 s) in practice, setting the minimum detection latency. Limiting the DM search to 1000 pc cm⁻³ would reduce the sweep to ~14,200 samples (1.96 s) and cut the chunk size by 3×.
+
+*Integer-delay quantisation.* Each tree level accumulates a rounding error of up to $\delta t_S / 2$. Across 4 levels, the matched filter peak can be shifted by up to $2\delta t_S$. The DM-scaled width set (Section 4.1.2, parameter $\alpha$) partially compensates.
+
+*Off-chip CCL.* CCL is implemented in software. On-chip lateral inhibition may suppress or merge candidates when multiple events overlap.
+
+**Potential improvements.**
+
+*Reduce history buffer bitwidth.* Using 8-bit integers instead of 16-bit halves the buffer to ~19 MB. The maximum accumulated count per sample is bounded by $C \times B^L \leq 256$, within 8-bit range for most tree levels.
+
+*Progressive quantisation.* At high DM, accumulated counts are noise-dominated; 4-bit or 1-bit quantisation at upper tree levels may be sufficient, compressing high-band memory substantially.
+
+*DM grid coarsening.* Spacings as fine as 0.09 pc cm⁻³ near DM = 10 are finer than needed for extragalactic FRBs. A coarser grid at low DM would reduce Band 0 neuron count proportionally.
+
+*Event-driven sparse history.* At $\theta = 1.0\sigma$, ~16% of samples spike. Storing only non-zero history entries would reduce the effective history buffer by ~6×, at the cost of more complex on-chip indexing.
+
+#### 4.1.7 SpiNNaker 2 Mapping
+
+SpiNNaker 2 is manufactured by IMEC in 22 nm FD-SOI. Each chip contains 152 Arm M4F cores grouped in QPE tiles of 4 cores. Each core supports ~1000 neurons and ~16,000 synapses in a typical SNN workload.
+
+The $C = 4$ cluster partitioning aligns naturally with the QPE tile: one QPE tile processes one leaf cluster. With 124,680 SDG neurons at ~1000 neurons/core, the SDG trees require approximately **125 cores** (~1 SpiNNaker 2 chip). Including matched filtering and detection, the full pipeline is estimated at **~3 SpiNNaker 2 chips**.
+
+The 38.5 MB history buffer exceeds the 1 MB local SRAM per core; Band 0 (8.77 MB) must be distributed across ~9 cooperative cores or offloaded to external DRAM. Band 0 real-time feasibility requires the mitigation strategies described in Section 4.1.5.
+
+#### 4.1.8 Intel Loihi 2 Mapping
+
+Intel Loihi 2 (Intel 4 process, 31 mm²) contains 1 million programmable neuron compartments and 120 neurocore tiles, each with 8 KB local SRAM, plus on-package LPDDR4 DRAM accessible via Lakemont management cores. The chip supports configurable per-synapse delays, directly matching the SDG delay-line requirement.
+
+With 131,680 total neurons (SDG + encoding + detection), the pipeline fits within a **single Loihi 2 chip** by neuron count. The 38.5 MB history buffer far exceeds the 960 KB aggregate on-chip SRAM (120 × 8 KB) and must be offloaded to on-package DRAM. Under this arrangement the pipeline fits on **1–2 Loihi 2 chips**. All six bands can run in real time (Section 4.1.5).
+
+---
+
+## 5. Data Flow Summary
+
+```
+[Filterbank stream]
+        │
+        ▼ (CPU)
+[Pre-processing: channel flagging, zero-DM subtraction]  ← optional
+        │
+        ▼ (on-chip, broadcast to all bands)
+┌───────────────────────────────────────────────────────────┐
+│  Band S=S_0         Band S=S_1   ...   Band S=S_K          │
+│  Encoding            Encoding           Encoding           │
+│  (N_chan neurons)    (N_chan)           (N_chan)            │
+│       │                  │                  │              │
+│  SDG tree            SDG tree          SDG tree            │
+│  (DM_0–DM_1)         (DM_1–DM_2)       (DM_{K-1}–DM_K)   │
+│       │                  │                  │              │
+│  Boxcar MF           Boxcar MF         Boxcar MF           │
+│       │                  │                  │              │
+│  Threshold + NMS     Threshold + NMS   Threshold + NMS     │
+└───────────────────────────────────────────────────────────┘
+        │ (sparse candidate lists from on-chip NMS, per band)
+        ▼ (CPU)
+[Full CCL on per-band candidate regions]
+        │
+        ▼ (CPU)
+[Cross-band merging]
+        │
+        ▼ (CPU)
+[Temporal coincidence veto]
+        │
+        ▼
+[Candidate list: SNR, DM, time, width, members]
+```
+
+For the Northern Cross configuration (Section 4.1), $K = 6$ bands with $S \in \{1,2,4,8,16,32\}$ and DM boundaries 10–145–289–578–1157–2313–3000 pc cm⁻³.

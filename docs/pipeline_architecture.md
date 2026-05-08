@@ -32,11 +32,18 @@ where $a = 8.3 \, \Delta f / f_c^3$, $b^2 = a^2 N_\mathrm{chan}^2 / 16$, $C = (\
 
 Pre-processing runs on the host CPU before data reaches the neuromorphic chip. It is optional and operates on the raw `[n_chan × n_t]` power array.
 
-**Channel flagging.** Channels whose time-averaged variance is a statistical outlier are identified and replaced by the per-time mean of surviving channels. Robustness against a small number of very bright channels is achieved with the median absolute deviation (MAD):
+**Global channel flagging.** Channels whose time-averaged variance is a statistical outlier are identified and replaced by the per-time mean of surviving channels. Robustness against a small number of very bright channels is achieved with the median absolute deviation (MAD):
 
 $$\hat{\sigma}_\mathrm{MAD} = 1.4826 \cdot \mathrm{median}\bigl( | \sigma_c^2 - \tilde{\sigma}^2 | \bigr)$$
 
-where $\sigma_c^2$ is the time-averaged variance of channel $c$ and $\tilde{\sigma}^2$ is the median variance. A channel is flagged if $\sigma_c^2 > \tilde{\sigma}^2 + \kappa \hat{\sigma}_\mathrm{MAD}$, with $\kappa$ a configurable sensitivity threshold.
+where $\sigma_c^2$ is the time-averaged variance of channel $c$ and $\tilde{\sigma}^2$ is the median variance. A channel is flagged if $\sigma_c^2 > \tilde{\sigma}^2 + \kappa \hat{\sigma}_\mathrm{MAD}$, with $\kappa$ a configurable sensitivity threshold. This test is effective only for *persistently* noisy channels: a channel that is contaminated for a small fraction of the chunk produces near-normal time-averaged variance and will not be flagged.
+
+**Windowed channel flagging.** To catch short-duration interference and ADC saturation events, the chunk is divided into non-overlapping sub-windows of $W_\mathrm{win}$ samples. The MAD-based variance test is applied independently within each sub-window, producing a two-dimensional bad mask $m(c, t) \in \{0, 1\}$ over (channel, sample) pairs rather than a one-dimensional per-channel mask. Two failure modes are detected:
+
+- *High-variance sub-window*: impulsive RFI confined to a fraction of the chunk raises the within-window variance above the cross-channel median by more than $\kappa \hat{\sigma}_\mathrm{MAD}$.
+- *Low-variance sub-window*: ADC saturation or dropout causes the channel output to become near-constant within the window, producing anomalously *low* variance — flagged by the symmetric lower tail of the same MAD test.
+
+Flagged (channel, sub-window) cells are replaced by the per-time-sample mean of unflagged channels within the same sub-window. The sub-window length $W_\mathrm{win}$ trades detection sensitivity against statistical robustness of the within-window variance estimate; values of 1,000–8,000 samples (0.1–1 s at native rate) are typical. Events shorter than ~10% of $W_\mathrm{win}$ produce insufficient variance change to be reliably flagged and are better handled by the zero-DM filter.
 
 **Zero-DM subtraction.** Broadband impulsive RFI appears simultaneously in all channels (DM = 0) and is removed by subtracting the instantaneous cross-channel mean:
 
@@ -145,11 +152,17 @@ The smearing scale grows as $\tau_\mathrm{smear} \propto \mathrm{DM} / f_c^3$: i
 
 The solution is to match the time resolution to the smearing scale at each DM. For a DM range where $\tau_\mathrm{smear} \approx S \cdot \delta t$, averaging $S$ consecutive native samples before encoding reduces the smeared pulse to approximately 1 scrunched sample, making it resolvable by the matched filter. The SNR gain over native-resolution processing of the same DM range is $\sqrt{S}$.
 
-Scrunch bands are defined by the DM boundaries at which intra-channel smearing equals successive powers of 2 in sample units:
+**Scrunch band criterion.** The SDG applies integer delays in units of the scrunched time resolution $\delta t_S = S \cdot \delta t$. For a channel whose true dispersive delay is not an exact multiple of $\delta t_S$, the quantisation error is at most $\pm\,\delta t_S / 2$. If this error exceeds the effective pulse width, the pulse contribution from many channels is displaced into an adjacent scrunched bin, splitting the coherent channel sum and degrading sensitivity. The condition for reliable alignment is:
 
-$$\tau_\mathrm{smear}(\mathrm{DM}_k) = 2^k \cdot \delta t$$
+$$S \cdot \delta t \;\leq\; \tau_\mathrm{eff}(\mathrm{DM}) = \sqrt{\tau_\mathrm{smear}(\mathrm{DM})^2 + W_\mathrm{min}^2}$$
 
-Band $k$ uses scrunch factor $S_k = 2^k$ and covers DMs in $[\mathrm{DM}_{k-1}, \mathrm{DM}_k)$. The number of bands and their DM boundaries are instrument-dependent (Section 4).
+where $\tau_\mathrm{eff}$ is the effective pulse width (intrinsic width $W_\mathrm{min}$ and intra-channel smearing added in quadrature) and $S$ is the largest power of 2 satisfying the inequality. The band boundaries are the DMs at which $\tau_\mathrm{eff}$ reaches successive powers of 2 in sample units:
+
+$$\tau_\mathrm{eff}(\mathrm{DM}_k) = 2^k \cdot \delta t \quad \Longrightarrow \quad \tau_\mathrm{smear}(\mathrm{DM}_k) = \sqrt{(2^k \delta t)^2 - W_\mathrm{min}^2}$$
+
+Band $k$ uses scrunch factor $S_k = 2^k$ and covers $[\mathrm{DM}_{k-1}, \mathrm{DM}_k)$. For $W_\mathrm{min} = 0$ this simplifies to $\tau_\mathrm{smear}(\mathrm{DM}_k) = 2^k \delta t$, which assigns the smallest $S$ consistent with the quantisation constraint and limits the quantisation error to $\pm 25\%$ of the smearing at every band boundary. An earlier formulation used $\tau_\mathrm{smear} = S \cdot \delta t$ as the boundary, which over-scrunched by a factor of 2 and allowed quantisation errors up to $\pm 50\%$ — sufficient to displace a substantial fraction of channel contributions into the wrong scrunched bin for narrow pulses.
+
+The number of bands and their DM boundaries are instrument-dependent (Section 4).
 
 #### 2.5.3 Hardware Realisation
 
@@ -206,6 +219,11 @@ Full CCL requires global connectivity across the 2D DM–time plane, which does 
 **Branching factor tradeoff.**
 The branching factor $B$ controls the depth-vs-fanin tradeoff: larger $B$ yields shallower trees (fewer inter-level transmissions, lower latency, less cumulative integer-delay rounding error) but higher per-node fan-in (more synapses per neuron). On chips where synapse tables are cheaper than inter-core communication — which is the case for both SpiNNaker 2 and Loihi 2 — large $B$ is preferred. The exact optimum depends on the ratio of synapse cost to communication cost for a given chip, and should be tuned at deployment time.
 
+**Scrunch band criterion: quantisation over smearing.**
+An earlier design derived scrunch factor $S$ from the condition $\tau_\mathrm{smear} = S \cdot \delta t$ (smearing fills one scrunched bin). This was motivated by the observation that scrunching beyond the smearing scale provides no additional temporal resolution. However, it ignored the effect of the integer-delay quantisation intrinsic to the SDG: the per-channel alignment error is ±$S\delta t/2$, which under the old rule equalled ±$\tau_\mathrm{smear}/2$ — up to 50% of the pulse width at each band boundary, and 76–82% for the final (highest-DM) band.
+
+The corrected criterion (Section 2.5.2) instead selects the largest $S$ such that $S \cdot \delta t \leq \tau_\mathrm{eff}$, limiting the quantisation error to ±25% of the effective pulse width at every standard boundary. This halves all scrunch factor assignments (e.g. DM = 1276 pc cm⁻³ moves from $S = 16$ to $S = 8$) and eliminates the $S = 32$ band for the Northern Cross DM range, reducing the number of bands from 6 to 5. The computational cost rises by approximately 2× in the high-DM bands; the corresponding sensitivity gain is particularly important for narrow pulses ($W \lesssim \delta t_S$) whose alignment across channels was most severely degraded by the old criterion.
+
 ---
 
 ## 4. Instrument Configurations
@@ -253,16 +271,29 @@ This is the minimum overlap between successive processing chunks. At 1.4 GHz wit
 
 #### 4.1.4 Scrunch Bands
 
-| Band | $S$ | $\delta t_S$ (ms) | DM range (pc cm⁻³) | DM trials |
-|---|---|---|---|---|
-| 0 | 1 | 0.138 | 10 – 145 | 1028 |
-| 1 | 2 | 0.276 | 145 – 289 | 525 |
-| 2 | 4 | 0.552 | 289 – 578 | 551 |
-| 3 | 8 | 1.104 | 578 – 1157 | 559 |
-| 4 | 16 | 2.208 | 1157 – 2313 | 560 |
-| 5 | 32 | 4.416 | 2313 – 3000 | 211 |
+Applying the quantisation criterion of Section 2.5.2 with $W_\mathrm{min} = 0$ gives five bands:
 
-At DM = 1650 pc cm⁻³ (within Band 4, $S = 16$), intra-channel smearing is $\tau_\mathrm{smear} \approx 1.57$ ms ($\approx 11$ native samples, $\approx 0.7$ scrunched samples). The SNR gain of Band 4 relative to single-rate processing at this DM is $\sqrt{16} = 4\times$.
+| Band | $S$ | $\delta t_S$ (ms) | DM range (pc cm⁻³) | Quant. error at boundary |
+|---|---|---|---|---|
+| 0 | 1 | 0.138 | 10 – 290 | ±25% of smearing |
+| 1 | 2 | 0.277 | 290 – 580 | ±25% |
+| 2 | 4 | 0.554 | 580 – 1160 | ±25% |
+| 3 | 8 | 1.107 | 1160 – 2320 | ±25% |
+| 4 | 16 | 2.214 | 2320 – 3000 | ±39% |
+
+The final band (Band 4) covers a reduced DM range where the smearing does not quite reach $16 \cdot \delta t$; its boundary quantisation error rises to ±39%.
+
+**Effect of minimum pulse width.** If the search targets FRBs with intrinsic widths no smaller than $W_\mathrm{min}$, the boundaries shift to where $\tau_\mathrm{eff} = S \cdot \delta t$. For $W_\mathrm{min} = 0.57$ ms (a representative narrow pulse at 408 MHz):
+
+| Band | $S$ | DM range (pc cm⁻³) | Quant. error / $\tau_\mathrm{eff}$ at boundary |
+|---|---|---|---|
+| 0 | 4 | 10 – 994 | ±25% |
+| 1 | 8 | 994 – 2242 | ±25% |
+| 2 | 16 | 2242 – 3000 | ±38% |
+
+Bands with $S < W_\mathrm{min}/\delta t$ are omitted because the pulse width alone already satisfies the quantisation constraint regardless of DM; using larger $S$ improves computational efficiency without degrading alignment. **This is the root cause of sensitivity loss for narrow-pulse, high-DM events**: placing a 0.57 ms pulse in the old $S = 16$ band (from the former smearing-only criterion) produced a quantisation error of ±82% of the effective pulse width, causing roughly half of all channels to contribute their spike to the wrong scrunched bin.
+
+At DM = 1276 pc cm⁻³ (Band 3, $S = 8$ under the new criterion), intra-channel smearing is $\tau_\mathrm{smear} \approx 1.22$ ms; the effective width for a 0.57 ms pulse is $\tau_\mathrm{eff} \approx 1.34$ ms. The scrunched bin $\delta t_S = 1.11$ ms is narrower than $\tau_\mathrm{eff}$, so the pulse spans $\approx 1.2$ scrunched bins and the quantisation error (±0.55 ms) is ±41% of $\tau_\mathrm{eff}$ — a substantial but recoverable alignment loss, compared to ±82% in the old assignment.
 
 #### 4.1.5 Real-Time Clock Constraint
 
@@ -313,7 +344,7 @@ The matched filter and detection layers add approximately 9 000 neurons and 20 0
 
 *Processing chunk size.* The 42,500-sample minimum overlap (5.87 s) forces chunk sizes of 60,000–100,000 samples (8–14 s) in practice, setting the minimum detection latency. Limiting the DM search to 1000 pc cm⁻³ would reduce the sweep to ~14,200 samples (1.96 s) and cut the chunk size by 3×.
 
-*Integer-delay quantisation.* Each tree level accumulates a rounding error of up to $\delta t_S / 2$. Across 4 levels, the matched filter peak can be shifted by up to $2\delta t_S$. The DM-scaled width set (Section 4.1.2, parameter $\alpha$) partially compensates.
+*Integer-delay quantisation.* Each tree level accumulates a rounding error of up to $\delta t_S / 2$. Across 4 levels, the matched filter peak can be shifted by up to $2\delta t_S$. The DM-scaled width set (parameter $\alpha$) partially compensates. More fundamentally, the per-channel alignment error of ±$\delta t_S / 2$ is large relative to the effective pulse width for narrow pulses (see Section 4.1.4); the corrected scrunch band criterion (Section 2.5.2) bounds this error to ±25% of the effective pulse width across most of the DM range.
 
 *Off-chip CCL.* CCL is implemented in software. On-chip lateral inhibition may suppress or merge candidates when multiple events overlap.
 

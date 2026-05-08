@@ -91,10 +91,29 @@ def main():
                         help="Explicit scrunch factors (powers of 2). "
                              "Default: auto-derived from intra-channel smearing. "
                              "Example: --scrunch-factors 1 4 16")
+    parser.add_argument("--max-scrunch-factor", type=int, default=None,
+                        metavar="S",
+                        help="Cap the auto-derived scrunch factor to this value. "
+                             "Bands with S > max_scrunch_factor are merged into a single "
+                             "S=max_scrunch_factor band. Use 4 to improve sensitivity for "
+                             "narrow high-DM pulses at the cost of extra compute. "
+                             "(default: no cap)")
+    parser.add_argument("--minimum-members", type=int, default=10,
+                        help="Minimum CCL island size (pixels) to report as a candidate. "
+                             "Lower values admit narrow high-DM pulses that span only 1-3 "
+                             "scrunched time bins; the SNR threshold remains the primary "
+                             "false-positive guard. (default: 10)")
     # RFI mitigation
     parser.add_argument("--zero-dm", action="store_true",
-                        help="Enable zero-DM subtraction (disabled by default; "
-                             "attenuates FRBs at DM < ~50 pc/cm³)")
+                        help="Enable full zero-DM subtraction (unconditionally removes "
+                             "mean-across-channels at every sample; attenuates wide low-DM FRBs)")
+    parser.add_argument("--zero-dm-threshold", type=float, default=None,
+                        metavar="SIGMA",
+                        help="Enable thresholded zero-DM subtraction at SIGMA scaled-MAD "
+                             "units above the baseline. Only anomalously bright broadband "
+                             "samples are cleaned; quiescent background and wide dispersed "
+                             "FRBs are left untouched. Recommended: 3.0. "
+                             "Mutually exclusive with --zero-dm.")
     parser.add_argument("--channel-flag-sigma", type=float, default=5.0,
                         help="Channel flagging MAD threshold (0 to disable, default 5.0)")
     parser.add_argument("--veto-window-ms", type=float, default=100.0,
@@ -150,6 +169,7 @@ def main():
             instrument=instr,
             dm_grid=dm_grid,
             scrunch_factors=args.scrunch_factors,
+            max_scrunch_factor=args.max_scrunch_factor,
             cluster_size=args.cluster_size,
             branching_factor=args.branching_factor,
             encoder_threshold=args.encoder_thr,
@@ -158,19 +178,22 @@ def main():
             boxcar_smearing_factor=args.boxcar_smearing,
             dm_cluster_radius=16,
             t_cluster_radius=64,
+            minimum_members=args.minimum_members,
         )
         orchestrator.resource_summary(verbose=True)
         print(f"  Built in {time.time()-t0:.1f}s")
 
         t0 = time.time()
+        zero_dm_active = args.zero_dm or (args.zero_dm_threshold is not None)
         candidates = process_filterbank_stream_multirate(
             reader, orchestrator,
             chunk_samples=args.chunk_samples if args.chunk_samples else None,
             progress=args.verbose,
-            zero_dm=args.zero_dm,
+            zero_dm=zero_dm_active,
             channel_flag_sigma=args.channel_flag_sigma,
             veto_window_ms=args.veto_window_ms,
             veto_min_dm_index_span=args.veto_min_dm_span,
+            zero_dm_threshold_sigma=args.zero_dm_threshold,
         )
     else:
         print(f"  Building SDG plan (cluster size {args.cluster_size}, "
@@ -193,10 +216,12 @@ def main():
               f"(built in {time.time()-t0:.1f}s)")
 
         t0 = time.time()
+        zero_dm_active = args.zero_dm or (args.zero_dm_threshold is not None)
         candidates = process_filterbank_stream(
             reader, config, progress=args.verbose,
-            zero_dm=args.zero_dm,
+            zero_dm=zero_dm_active,
             channel_flag_sigma=args.channel_flag_sigma,
+            zero_dm_threshold_sigma=args.zero_dm_threshold,
         )
         candidates = temporal_coincidence_veto(
             candidates,

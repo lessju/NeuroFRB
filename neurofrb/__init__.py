@@ -34,7 +34,7 @@ from .fdmt import FDMTPlan, run_fdmt
 from .sdg import SDGPlan, run_sdg, make_log_dm_grid, make_uniform_dm_grid, make_cluster_partition
 from .sdg_gated import GatedSDGPlan, build_gated_plan, run_gated_sdg
 from .sigproc import SigprocHeader, SigprocReader, read_sigproc_header
-from .rfi import preprocess_filterbank, flag_channels, zero_dm_filter
+from .rfi import preprocess_filterbank, flag_channels, flag_channels_windowed, zero_dm_filter, thresholded_zero_dm_filter
 from .streaming import (
     Candidate,
     StreamingPipelineConfig,

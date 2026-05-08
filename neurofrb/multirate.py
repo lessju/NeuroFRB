@@ -24,6 +24,7 @@ Raw data ──broadcast──► encoder set S=1  ──► SDG tree for DM [0,
 
 import copy
 from dataclasses import dataclass
+import math
 import numpy as np
 
 from .instrument import Instrument, K_DM, channel_delays_samples
@@ -144,20 +145,73 @@ def _dm_at_smearing_samples(n_samples: float, instrument: Instrument) -> float:
 # Band specification
 # ---------------------------------------------------------------------------
 
-def auto_scrunch_bands(
-    dm_max: float, instrument: Instrument
-) -> list[tuple[int, float, float]]:
-    """Derive (scrunch_factor, dm_lo, dm_hi) bands from intra-channel smearing.
+def _dm_at_eff_width_samples(n_samples: float, instrument: Instrument,
+                              min_pulse_width_ms: float = 0.0) -> float:
+    """DM at which the effective pulse width equals n_samples native time steps.
 
-    Each band covers DMs where smearing is between scrunch_factor/2 and
-    scrunch_factor native samples. Scrunch factors are powers of 2.
-    Returns list sorted by ascending scrunch_factor.
+    Effective width = sqrt(smearing(DM)^2 + min_pulse_width_ms^2) = n_samples * dt.
+    Solving for smearing and then for DM.  Returns inf if the min_pulse_width
+    alone already exceeds n_samples * dt (meaning all DMs qualify).
     """
-    bands: list[tuple[int, float, float]] = []
+    target_ms = n_samples * instrument.dt_ms
+    radicand = target_ms ** 2 - min_pulse_width_ms ** 2
+    if radicand <= 0.0:
+        return math.inf
+    smearing_ms = math.sqrt(radicand)
+    return smearing_ms * instrument.f_centre_mhz ** 3 / (K_DM * instrument.delta_f)
+
+
+def auto_scrunch_bands(
+    dm_max: float,
+    instrument: Instrument,
+    min_pulse_width_ms: float = 0.0,
+) -> list[tuple[int, float, float]]:
+    """Derive (scrunch_factor, dm_lo, dm_hi) bands from the SDG delay-quantisation criterion.
+
+    For each DM the scrunch factor S is the **largest** power of 2 satisfying:
+
+        S * dt  <=  sqrt(smearing(DM)^2 + min_pulse_width_ms^2)
+
+    This ensures the SDG integer-delay quantisation error (±S/2 native samples)
+    does not exceed the effective pulse width, preventing signal loss when the
+    pulse is narrow relative to the scrunched bin.
+
+    With ``min_pulse_width_ms=0`` (default) the criterion reduces to
+    ``S * dt <= smearing(DM)``, which halves the scrunch factor relative to the
+    old smearing-only rule (``S * dt <= 2 * smearing``) and limits the
+    quantisation error to ±25 % of the smearing at every band boundary.
+
+    Parameters
+    ----------
+    min_pulse_width_ms : float
+        Minimum expected intrinsic FRB pulse width in ms.  Setting this shifts
+        the band boundaries for DMs where the intrinsic pulse dominates the
+        smearing.  Default 0 is appropriate when the smearing dominates (typical
+        for high-DM searches).
+
+    Returns
+    -------
+    list of (scrunch_factor, dm_lo, dm_hi) sorted by ascending scrunch_factor.
+    """
+    W = min_pulse_width_ms
+    dt = instrument.dt_ms
+
+    # Starting S: largest power of 2 whose scrunched bin fits within W.
+    # (If W=0 or W < dt, S starts at 1.)
     s = 1
+    while s * 2 * dt <= W:
+        s *= 2
+
+    bands: list[tuple[int, float, float]] = []
     dm_lo = 0.0
     while dm_lo < dm_max and s <= 4096:
-        dm_hi_natural = _dm_at_smearing_samples(s, instrument)
+        # Transition to 2S when eff_width reaches 2S * dt, i.e. when
+        # smearing = sqrt((2S*dt)^2 - W^2).
+        dm_hi_natural = _dm_at_eff_width_samples(2 * s, instrument, W)
+        if dm_hi_natural == math.inf:
+            # 2S*dt <= W: always valid — skip straight to 2S.
+            s *= 2
+            continue
         dm_hi = min(dm_hi_natural, dm_max)
         if dm_hi > dm_lo:
             bands.append((s, dm_lo, dm_hi))
@@ -167,25 +221,30 @@ def auto_scrunch_bands(
 
 
 def manual_scrunch_bands(
-    scrunch_factors: list[int], dm_max: float, instrument: Instrument
+    scrunch_factors: list[int],
+    dm_max: float,
+    instrument: Instrument,
+    min_pulse_width_ms: float = 0.0,
 ) -> list[tuple[int, float, float]]:
     """Assign DM ranges to explicit scrunch factors.
 
-    The boundary between S_i and S_{i+1} is placed at the DM where intra-channel
-    smearing equals S_i native samples (the natural physics boundary). The last
-    factor covers up to dm_max.
+    The boundary between S_i and S_{i+1} is placed at the DM where the
+    effective pulse width equals S_i native samples (the quantisation boundary).
+    The last factor covers up to dm_max.
     """
     factors = sorted(set(scrunch_factors))
     bands: list[tuple[int, float, float]] = []
     dm_lo = 0.0
     for i, s in enumerate(factors):
         if i < len(factors) - 1:
-            dm_hi = min(_dm_at_smearing_samples(s, instrument), dm_max)
+            dm_hi_natural = _dm_at_eff_width_samples(s, instrument, min_pulse_width_ms)
+            dm_hi = min(dm_hi_natural if dm_hi_natural != math.inf else dm_max, dm_max)
         else:
             dm_hi = dm_max
         if dm_hi > dm_lo:
             bands.append((s, dm_lo, dm_hi))
-        dm_lo = _dm_at_smearing_samples(s, instrument)
+        dm_lo_next = _dm_at_eff_width_samples(s, instrument, min_pulse_width_ms)
+        dm_lo = dm_lo_next if dm_lo_next != math.inf else dm_max
         if dm_lo >= dm_max:
             break
     return bands
@@ -285,7 +344,24 @@ class MultiRateOrchestrator:
         higher-DM bands naturally receive fewer trials. dm_max is derived from
         dm_grid.max().
     scrunch_factors : list[int] or None
-        Explicit powers-of-2 scrunch factors. None → auto-derived from smearing.
+        Explicit powers-of-2 scrunch factors. None → auto-derived from the
+        quantisation criterion (see auto_scrunch_bands).
+    min_pulse_width_ms : float
+        Minimum expected FRB pulse width in ms, used when auto-deriving bands.
+        Shifts band boundaries so S stays small enough that the SDG quantisation
+        error does not exceed the effective (intrinsic + smearing) pulse width.
+    max_scrunch_factor : int or None
+        Hard cap on the scrunch factor.  Any auto-derived band with S >
+        max_scrunch_factor is merged into a band at max_scrunch_factor instead.
+        Useful when narrow high-DM pulses are expected: at large S the integer-
+        delay quantisation error can exceed half the scrunched bin, causing many
+        channels to contribute to the wrong time cell and sharply reducing SNR.
+        None (default) applies no cap and uses auto-derived or manual bands as-is.
+    minimum_members : int
+        Minimum number of pixels in a CCL island to be reported as a candidate.
+        The default (10) is intentionally low so that narrow high-DM pulses
+        (which produce small islands of 2-3 time bins × a few DM trials) are
+        not filtered out.  Increase to reduce false positives from isolated noise.
     cluster_size, branching_factor : int
         Passed to SDGPlan.
     encoder_threshold : float
@@ -307,6 +383,8 @@ class MultiRateOrchestrator:
         instrument: Instrument,
         dm_grid: np.ndarray,
         scrunch_factors: list[int] | None = None,
+        min_pulse_width_ms: float = 0.0,
+        max_scrunch_factor: int | None = None,
         cluster_size: int = 4,
         branching_factor: int = 4,
         encoder_threshold: float = 1.0,
@@ -315,6 +393,7 @@ class MultiRateOrchestrator:
         boxcar_smearing_factor: float = 0.1,
         dm_cluster_radius: int = 30,
         t_cluster_radius: int = 8,
+        minimum_members: int = 10,
         noise_sigma: float | None = None,
     ):
         self.instrument = instrument
@@ -325,12 +404,27 @@ class MultiRateOrchestrator:
         self.boxcar_smearing_factor = boxcar_smearing_factor
         self.dm_cluster_radius = dm_cluster_radius
         self.t_cluster_radius = t_cluster_radius
+        self.minimum_members = minimum_members
         self.noise_sigma = noise_sigma
 
         if scrunch_factors is None:
-            bands_spec = auto_scrunch_bands(self.dm_max, instrument)
+            bands_spec = auto_scrunch_bands(self.dm_max, instrument, min_pulse_width_ms)
         else:
-            bands_spec = manual_scrunch_bands(scrunch_factors, self.dm_max, instrument)
+            bands_spec = manual_scrunch_bands(scrunch_factors, self.dm_max, instrument,
+                                              min_pulse_width_ms)
+
+        # Cap scrunch factors: merge any band with S > max_scrunch_factor into
+        # the preceding band at max_scrunch_factor so high-DM trials keep
+        # finer time resolution and smaller integer-delay quantisation error.
+        if max_scrunch_factor is not None:
+            capped: list[tuple[int, float, float]] = []
+            for s, lo, hi in bands_spec:
+                s_eff = min(s, max_scrunch_factor)
+                if capped and capped[-1][0] == s_eff:
+                    capped[-1] = (s_eff, capped[-1][1], hi)
+                else:
+                    capped.append((s_eff, lo, hi))
+            bands_spec = capped
 
         self.bands: list[ScrunchBand] = []
         for idx, (s_factor, dm_lo, dm_hi) in enumerate(bands_spec):
@@ -536,6 +630,7 @@ class MultiRateOrchestrator:
             cands = _detect_candidates_in_plane_ccl(
                 mf, best_w, band.dm_grid, self.detection_threshold,
                 instr_s, chunk_offset_s, (valid_lo_s, valid_hi_s),
+                minimum_members=self.minimum_members,
             )
             del mf, best_w
 
@@ -689,6 +784,7 @@ def process_filterbank_stream_multirate(
     channel_flag_sigma: float = 5.0,
     veto_window_ms: float = 100.0,
     veto_min_dm_index_span: int = 500,
+    zero_dm_threshold_sigma: float | None = None,
 ) -> list:
     """Run the multi-rate SDG pipeline on a filterbank stream.
 
@@ -731,7 +827,8 @@ def process_filterbank_stream_multirate(
 
         # Pre-dedispersion RFI mitigation (CPU, before encoding)
         spec, _ = preprocess_filterbank(spec, zero_dm=zero_dm,
-                                        channel_flag_sigma=channel_flag_sigma)
+                                        channel_flag_sigma=channel_flag_sigma,
+                                        zero_dm_threshold_sigma=zero_dm_threshold_sigma)
 
         cands = orchestrator.run_chunk(spec, sample_start, chunk_idx, native_overlap)
         all_candidates.extend(cands)

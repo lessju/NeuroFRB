@@ -164,7 +164,7 @@ def _update_progress(log_path: Path, lock, key: str, status: str, extra: dict | 
 
 def _process_one(work: tuple) -> tuple[str, bool, str | None]:
     """Worker: set up output directory and run the SDG pipeline for one fil."""
-    fil_str, out_dir_str, log_str, lock, cfg = work
+    fil_str, out_dir_str, log_str, lock, cfg, task_idx = work
 
     fil_path = Path(fil_str)
     out_dir = Path(out_dir_str)
@@ -172,6 +172,18 @@ def _process_one(work: tuple) -> tuple[str, bool, str | None]:
     key = str(fil_path)
 
     log = logging.getLogger(multiprocessing.current_process().name)
+
+    # Stagger startup to avoid simultaneous RAM spikes when many workers
+    # initialise their orchestrators at once.  Tasks beyond the first pool
+    # cycle don't need a delay (a slot opened up naturally), so cap at
+    # (num_workers - 1) * stagger_seconds.
+    stagger_s = cfg["stagger_seconds"]
+    if stagger_s > 0:
+        delay = min(task_idx, cfg["num_workers"] - 1) * stagger_s
+        if delay > 0:
+            log.info(f"Staggering {delay:.1f}s (task {task_idx}) — {fil_path.name}")
+            time.sleep(delay)
+
     log.info(f"Starting  {fil_path.name}")
 
     out_sub = out_dir / fil_path.stem
@@ -224,21 +236,25 @@ def _process_one(work: tuple) -> tuple[str, bool, str | None]:
                 instrument=instr,
                 dm_grid=dm_grid,
                 scrunch_factors=cfg["scrunch_factors"],
+                max_scrunch_factor=cfg["max_scrunch_factor"],
                 cluster_size=cfg["cluster_size"],
                 branching_factor=cfg["branching_factor"],
                 encoder_threshold=cfg["encoder_thr"],
                 detection_threshold=cfg["threshold"],
                 boxcar_widths_base=(1, 2, 4, 8, 16, 32, 64, 128, 256, 512),
-                boxcar_smearing_factor=cfg["boxcar_smearing"]
+                boxcar_smearing_factor=cfg["boxcar_smearing"],
+                minimum_members=cfg["minimum_members"],
             )
+            zero_dm_active = cfg["zero_dm"] or (cfg["zero_dm_threshold"] is not None)
             candidates = process_filterbank_stream_multirate(
                 reader, orchestrator,
                 chunk_samples=cfg["chunk_samples"],
                 progress=cfg["verbose"],
-                zero_dm=cfg["zero_dm"],
+                zero_dm=zero_dm_active,
                 channel_flag_sigma=cfg["channel_flag_sigma"],
                 veto_window_ms=cfg["veto_window_ms"],
                 veto_min_dm_index_span=cfg["veto_min_dm_span"],
+                zero_dm_threshold_sigma=cfg["zero_dm_threshold"],
             )
         else:
             pipeline_cfg = StreamingPipelineConfig(
@@ -252,10 +268,12 @@ def _process_one(work: tuple) -> tuple[str, bool, str | None]:
                 cluster_size=cfg["cluster_size"],
                 branching_factor=cfg["branching_factor"]
             )
+            zero_dm_active = cfg["zero_dm"] or (cfg["zero_dm_threshold"] is not None)
             candidates = process_filterbank_stream(
                 reader, pipeline_cfg, progress=cfg["verbose"],
-                zero_dm=cfg["zero_dm"],
+                zero_dm=zero_dm_active,
                 channel_flag_sigma=cfg["channel_flag_sigma"],
+                zero_dm_threshold_sigma=cfg["zero_dm_threshold"],
             )
             candidates = temporal_coincidence_veto(
                 candidates,
@@ -300,6 +318,12 @@ def main() -> None:
     # Parallelism
     parser.add_argument("--num-workers", "-j", type=int, default=None,
                         help="Parallel worker processes (default: all CPUs)")
+    parser.add_argument("--stagger-seconds", type=float, default=2.0,
+                        help="Seconds to delay between successive worker startups "
+                             "(task N sleeps N × stagger_seconds before starting). "
+                             "Prevents simultaneous RAM spikes when many workers "
+                             "build their orchestrators at once. 0 to disable. "
+                             "(default: 2.0)")
 
     # Pipeline parameters (mirror run_pipeline_on_fil.py)
     parser.add_argument("--min-dm", type=float, default=10,
@@ -325,10 +349,28 @@ def main() -> None:
     parser.add_argument("--scrunch-factors", type=int, nargs="+", default=None,
                         metavar="S",
                         help="Explicit scrunch factors; default: auto-derived")
+    parser.add_argument("--max-scrunch-factor", type=int, default=None,
+                        metavar="S",
+                        help="Cap the auto-derived scrunch factor to this value. "
+                             "Bands with S > max_scrunch_factor are merged into a single "
+                             "S=max_scrunch_factor band. Use 4 to improve sensitivity for "
+                             "narrow high-DM pulses at the cost of extra compute. "
+                             "(default: no cap)")
+    parser.add_argument("--minimum-members", type=int, default=10,
+                        help="Minimum CCL island size (pixels) to report as a candidate. "
+                             "Lower values admit narrow high-DM pulses that span only 1-3 "
+                             "scrunched time bins; the SNR threshold remains the primary "
+                             "false-positive guard. (default: 10)")
     # RFI mitigation
     parser.add_argument("--zero-dm", action="store_true",
-                        help="Enable zero-DM subtraction (disabled by default; "
-                             "attenuates FRBs at DM < ~50 pc/cm³)")
+                        help="Enable full zero-DM subtraction (unconditionally removes "
+                             "mean-across-channels at every sample; attenuates wide low-DM FRBs)")
+    parser.add_argument("--zero-dm-threshold", type=float, default=None,
+                        metavar="SIGMA",
+                        help="Enable thresholded zero-DM subtraction at SIGMA scaled-MAD "
+                             "units above the baseline. Only anomalously bright broadband "
+                             "samples are cleaned; quiescent background and wide dispersed "
+                             "FRBs are left untouched. Recommended: 3.0.")
     parser.add_argument("--channel-flag-sigma", type=float, default=5.0,
                         help="Channel flagging MAD threshold (0 to disable, default 5.0)")
     parser.add_argument("--veto-window-ms", type=float, default=100.0,
@@ -428,11 +470,16 @@ def main() -> None:
         "boxcar_smearing": args.boxcar_smearing,
         "multi_rate": args.multi_rate,
         "scrunch_factors": args.scrunch_factors,
+        "max_scrunch_factor": args.max_scrunch_factor,
+        "minimum_members": args.minimum_members,
         "zero_dm": args.zero_dm,
+        "zero_dm_threshold": args.zero_dm_threshold,
         "channel_flag_sigma": args.channel_flag_sigma,
         "veto_window_ms": args.veto_window_ms,
         "veto_min_dm_span": args.veto_min_dm_span,
         "verbose": args.verbose,
+        "stagger_seconds": args.stagger_seconds,
+        "num_workers": num_workers,
     }
 
     manager = multiprocessing.Manager()
@@ -443,8 +490,8 @@ def main() -> None:
         _update_progress(log_path, lock, str(fil), "queued")
 
     work_items = [
-        (str(fil), str(output_dir), str(log_path), lock, pipeline_cfg)
-        for fil in to_process
+        (str(fil), str(output_dir), str(log_path), lock, pipeline_cfg, i)
+        for i, fil in enumerate(to_process)
     ]
 
     # --- Run ---

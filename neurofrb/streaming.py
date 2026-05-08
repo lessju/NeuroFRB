@@ -168,6 +168,7 @@ def process_filterbank_stream(
     progress: bool = True,
     zero_dm: bool = True,
     channel_flag_sigma: float = 5.0,
+    zero_dm_threshold_sigma: float | None = None,
 ) -> list:
     """Run the SDG pipeline on a streaming filterbank, return all candidates.
 
@@ -195,7 +196,8 @@ def process_filterbank_stream(
 
         # Pre-dedispersion RFI mitigation (CPU, before encoding)
         spec, _ = preprocess_filterbank(spec, zero_dm=zero_dm,
-                                        channel_flag_sigma=channel_flag_sigma)
+                                        channel_flag_sigma=channel_flag_sigma,
+                                        zero_dm_threshold_sigma=zero_dm_threshold_sigma)
 
         # Encode -> spike raster
         spikes = delta_encode(spec, threshold=config.encoder_threshold)

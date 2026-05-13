@@ -10,6 +10,19 @@ then operate on a stack of streams instead of a single binary one.
 import numpy as np
 
 
+def float_encode(spec: np.ndarray) -> np.ndarray:
+    """Per-channel z-score normalisation with no thresholding.
+
+    Preserves the full analogue signal as float32. The SDG tree then acts as a
+    plain delay-and-add (Taylor-style), recovering the ~35% SNR that delta
+    encoding loses. Use for sensitivity benchmarking or when neuromorphic
+    hardware constraints do not apply.
+    """
+    mean = spec.mean(axis=1, keepdims=True)
+    std  = spec.std(axis=1, keepdims=True) + 1e-6
+    return ((spec - mean) / std).astype(np.float32)
+
+
 def delta_encode(spec: np.ndarray, threshold: float = 1.0) -> np.ndarray:
     """Per-channel z-score thresholding -> binary spike raster.
 
@@ -23,6 +36,67 @@ def delta_encode(spec: np.ndarray, threshold: float = 1.0) -> np.ndarray:
     std = spec.std(axis=1, keepdims=True) + 1e-6
     z = (spec - mean) / std
     return (z > threshold).astype(np.float32)
+
+
+def iaf_encode(
+    spec: np.ndarray,
+    threshold: float = 3.0,
+    leak: float = 0.0,
+) -> np.ndarray:
+    """Integrate-and-fire encoder (rectified input, hard reset).
+
+    Each channel accumulates only *positive* z-score excursions (rectified).
+    When the accumulator reaches threshold, one spike fires and the accumulator
+    resets to zero.  A leak factor in [0, 1) can be applied each step.
+
+    Useful regime: wide, faint pulses where the per-sample per-channel z-score
+    is well below 1 but the signal is sustained long enough that the channel
+    accumulates enough charge to fire (required: a_per_sample × W_bins ≥ threshold).
+
+    NOT useful for narrow high-DM pulses (W ≲ 2 scrunched bins) where the
+    within-channel integration time is too short; use "thermo" mode instead.
+
+    Threshold choice: for Gaussian noise the average step size is E[max(z,0)] =
+    φ(0) ≈ 0.40σ, so firing rate ≈ 0.40/threshold.  threshold=3.0 gives ~0.13
+    fires/sample (similar to delta at 1σ threshold); threshold=2.0 gives ~0.20.
+    """
+    mean = spec.mean(axis=1, keepdims=True)
+    std  = spec.std(axis=1, keepdims=True) + 1e-6
+    z = (spec - mean) / std                        # (n_chan, n_t)
+
+    n_chan, n_t = z.shape
+    out = np.zeros((n_chan, n_t), dtype=np.float32)
+    v   = np.zeros(n_chan,        dtype=np.float64)
+
+    for t in range(n_t):
+        if leak > 0:
+            v *= (1.0 - leak)
+        v += np.maximum(z[:, t], 0.0)   # rectified: only accumulate positive z
+        fired = v >= threshold
+        out[fired, t] = 1.0
+        v[fired] = 0.0                  # hard reset: no residual carry-over
+
+    return out
+
+
+def encode(spec: np.ndarray, mode: str = "delta", threshold: float = 1.0) -> np.ndarray:
+    """Dispatch to the requested encoder.
+
+    mode : "delta"  — 1-bit threshold (neuromorphic default)
+           "iaf"    — integrate-and-fire
+           "thermo" — thermometer code: sum of 5 binary streams at (0, 0.25, 0.5, 0.75, 1.0)σ
+           "float"  — full z-score float (sensitivity ceiling)
+    threshold only applies to "delta" and "iaf" modes.
+    """
+    if mode == "float":
+        return float_encode(spec)
+    if mode == "iaf":
+        return iaf_encode(spec, threshold=threshold)
+    if mode == "thermo":
+        streams = multi_threshold_encode(spec, thresholds=(0.0, 0.25, 0.5, 0.75, 1.0))
+        return streams.sum(axis=0)
+    # default: "delta"
+    return delta_encode(spec, threshold=threshold)
 
 
 def graded_encode(

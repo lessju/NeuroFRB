@@ -49,21 +49,40 @@ Flagged (channel, sub-window) cells are replaced by the per-time-sample mean of 
 
 $$s_c(t) \leftarrow s_c(t) - \frac{1}{N_\mathrm{chan}} \sum_{c'=1}^{N_\mathrm{chan}} s_{c'}(t)$$
 
-This filter attenuates genuine FRBs at low DM, where the dispersive delay across the band is smaller than the pulse width, so it is applied selectively.
+This filter attenuates genuine FRBs at any DM when their brief simultaneous broadband arrival contributes measurably to the cross-channel mean, so it is applied selectively.
+
+**Thresholded zero-DM subtraction.** A gentler variant preserves signal by estimating a rolling baseline via median and MAD statistics and subtracting only the excess above $\mathrm{baseline}(t) + N_\sigma \hat{\sigma}_\mathrm{baseline}$. Normal dispersed-pulse contributions to the broadband mean are too small to exceed this threshold; only anomalously bright broadband events — strong RFI bursts — trigger subtraction. The threshold multiplier $N_\sigma$ controls the trade-off between RFI suppression and dispersed-signal preservation.
 
 ### 2.3 Spike Encoding (On-Chip)
 
-The encoding layer converts the continuous-valued power spectrogram into a binary spike raster compatible with SNN processing. Each channel is independently z-score normalised:
+The encoding layer converts the continuous-valued power spectrogram into a spike representation compatible with SNN processing. Each channel is independently z-score normalised:
 
 $$z_c(t) = \frac{s_c(t) - \mu_c}{\sigma_c}$$
 
-where $\mu_c$ and $\sigma_c$ are the mean and standard deviation of channel $c$ over the current processing chunk. A spike is emitted when the normalised signal exceeds a threshold $\theta$:
+where $\mu_c$ and $\sigma_c$ are the mean and standard deviation of channel $c$ over the current processing chunk. Four encoding modes are supported with different sensitivity–hardware trade-offs.
+
+**Delta encoding (default).** A spike is emitted when the normalised signal exceeds threshold $\theta$:
 
 $$x_c(t) = \begin{cases} 1 & z_c(t) > \theta \\ 0 & \text{otherwise} \end{cases}$$
 
-The spike rate decreases monotonically with $\theta$: for Gaussian noise, the fraction of samples that exceed $\theta$ is $\tfrac{1}{2}\mathrm{erfc}(\theta/\sqrt{2})$. The threshold is chosen to balance sensitivity (more spikes retain more signal) against processing load (fewer spikes reduce router and memory bandwidth on the neuromorphic chip).
+The spike rate decreases monotonically with $\theta$: for Gaussian noise, the fraction of samples exceeding $\theta$ is $\tfrac{1}{2}\mathrm{erfc}(\theta/\sqrt{2})$. At $\theta = 1.0\sigma$, approximately 16% of samples produce spikes.
 
-On neuromorphic hardware, encoding maps to a single integrate-and-fire (IAF) neuron per channel, with a bias proportional to $\mu_c$ and a firing threshold at $\theta \sigma_c$. In the multi-rate architecture, each scrunch band maintains its own encoder population operating at its scrunched time resolution; the encoders accumulate $S$ consecutive native samples before evaluating the threshold.
+**Fundamental sensitivity limit of delta encoding.** The per-channel, per-sample contribution of an FRB to the z-score is approximately $\mathrm{SNR}_\mathrm{total} / \sqrt{N_\mathrm{chan}}$. For a total detection SNR of 8 and $N_\mathrm{chan} = 1024$, this is 0.25$\sigma$ — well below any practical $\theta$. Delta encoding produces no spikes from the pulse; the SDG tree has nothing to accumulate, and the detection fails. This is the primary sensitivity bottleneck for faint, high-DM FRBs where the per-channel signal amplitude is sub-threshold.
+
+**Float encoding (sensitivity ceiling).** Rather than thresholding, the full z-score value is passed as a floating-point number to the SDG tree. The tree then acts as a plain delay-and-add matched filter on continuous values, recovering the full sensitivity of direct matched filtering. Float encoding is unsuitable for neuromorphic hardware (requires 32-bit data paths at every synapse) but provides the reference ceiling against which all spike encoders are benchmarked.
+
+**Thermometer encoding (recommended).** A bank of $K$ binary spike streams is generated at uniformly spaced thresholds $(\theta_0, \theta_1, \ldots, \theta_{K-1})$, and the streams are summed to produce integer-valued outputs in $[0, K]$. Using thresholds $(0, 0.25, 0.5, 0.75, 1.0)\sigma$ with $K = 5$, even a 0.25$\sigma$ per-channel excursion fires the lowest-threshold stream. The sum is a coarsely quantised approximation to the z-score amplitude that captures sub-threshold signal information discarded by delta encoding. The hardware cost relative to delta encoding is $K$ encoding neurons and $K \times 1$-bit leaf synapses per channel, while all internal tree synapses are unchanged.
+
+**Integrate-and-fire (IaF) encoding.** Each channel maintains an accumulator $v_c$ that integrates only the positive (rectified) z-score, incrementing by $\max(z_c(t), 0)$ at each timestep. When $v_c \geq \theta_\mathrm{IAF}$, one spike fires and $v_c$ resets to zero. For wide, faint pulses where each sample contributes a small positive z-score sustained over many consecutive timesteps, the IaF encoder fires when the accumulated within-channel signal reaches $\theta_\mathrm{IAF}$, even if no single sample exceeds a useful threshold. The typical noise firing rate is $\phi(0) / \theta_\mathrm{IAF} \approx 0.40 / \theta_\mathrm{IAF}$ fires per sample (where $\phi(0) = 1/\sqrt{2\pi}$). **IaF is not effective for narrow high-DM pulses** with within-channel width $\lesssim 2$ scrunched bins: the total accumulated charge per firing opportunity is $\approx 0.25\sigma \times W_\mathrm{bins} \ll \theta_\mathrm{IAF}$, and the channel cannot fire before the pulse passes. Signal must instead be aggregated across channels by the SDG tree itself.
+
+| Mode | Output range | Leaf synapses/channel | Sensitivity | Notes |
+|---|---|---|---|---|
+| delta | 0 or 1 | $1 \times 1$-bit | ~0.66 × float | Baseline; lowest cost |
+| thermo | 0 to 5 | $5 \times 1$-bit | ~0.92 × float | Recommended; $5\times$ leaf synapses |
+| iaf | 0 or 1 | $1 \times 1$-bit | ~0.85 × float (wide pulses) | Per-channel accumulator state |
+| float | $\mathbb{R}$ | $1 \times 32$-bit | 1.0 × | Sensitivity ceiling; not deployable |
+
+On neuromorphic hardware, encoding maps to a neuron per channel (and per stream for thermo). In the multi-rate architecture, each scrunch band maintains its own encoder population operating at its scrunched time resolution; the encoders accumulate $S$ consecutive native samples before evaluating the threshold.
 
 ### 2.4 SDG Dedispersion (On-Chip)
 
@@ -164,6 +183,8 @@ Band $k$ uses scrunch factor $S_k = 2^k$ and covers $[\mathrm{DM}_{k-1}, \mathrm
 
 The number of bands and their DM boundaries are instrument-dependent (Section 4).
 
+**Sensitivity constraint on maximum scrunch factor.** As $S$ increases the effective time resolution decreases. For a narrow pulse spanning $W$ native samples, the number of scrunched bins is $W_S = W / S$. When $W_S < 2$, the matched filter has only 1–2 bins to accumulate over, limiting peak SNR. A configurable maximum scrunch factor $S_\mathrm{max}$ caps the auto-derived band assignments: no band uses $S > S_\mathrm{max}$ regardless of the smearing criterion. At DM = 891.5 pc cm⁻³ for the Northern Cross, the unconstrained auto-derived value is $S = 8$, which maps a 1.57 ms pulse to 1.4 scrunched bins. Capping at $S_\mathrm{max} = 4$ yields 2.83 scrunched bins, allowing a $W = 2$ boxcar to improve SNR by $\sqrt{2} \approx 1.41\times$. The cost is approximately $2\times$ higher compute in the affected high-DM bands.
+
 #### 2.5.3 Hardware Realisation
 
 Each scrunch band runs an independent SDG tree at its own scrunched rate $\delta t_S = S \cdot \delta t$. The trees operate in parallel: the raw data stream is broadcast to all encoder populations simultaneously. On neuromorphic hardware, parallelism is natural — each band maps to an independent neural population with its own time-constant parameter. Candidate times at the scrunched rate are converted back to native samples before cross-band merging (Section 2.8).
@@ -186,7 +207,9 @@ $$\mathrm{SNR}_d(t) = \max_{W \in \mathcal{W}} \, \mathrm{SNR}_d(t, W)$$
 
 A detection is declared at position $(d, t)$ in the SNR plane when $\mathrm{SNR}_d(t) > \Theta$ for a configurable detection threshold $\Theta$. The above-threshold binary mask is morphologically closed to bridge small gaps caused by integer-delay quantisation across adjacent DM trials, then connected-component labelling (CCL) identifies contiguous islands in the 2D DM–time plane.
 
-Each island is characterised by its peak SNR and location $(d^\star, t^\star)$, the DM grid value $\mathrm{DM}_{d^\star}$, the corresponding arrival time, the boxcar width $W^\star$ achieving peak SNR, and the island area in pixels (a proxy for detection confidence).
+Each island is characterised by its peak SNR and location $(d^\star, t^\star)$, the DM grid value $\mathrm{DM}_{d^\star}$, the corresponding arrival time, the boxcar width $W^\star$ achieving peak SNR, and the island area in pixels (a proxy for detection confidence). Islands with fewer than a configurable minimum area (`MINIMUM_MEMBERS` pixels) are discarded. A value of 5–10 pixels is appropriate for sensitivity to faint events while rejecting isolated single-pixel noise excursions; larger values (50+) improve purity at the cost of missing small islands from real FRBs near the detection threshold.
+
+**Boxcar width in the multi-rate pipeline.** Candidate boxcar widths are estimated at the scrunched time resolution of each band. Before reporting, they are converted to native samples by multiplying by $S$: a scrunched width of $W_S$ bins at scrunch factor $S$ corresponds to $W = S \cdot W_S$ native samples, and the reported `boxcar_log2` is recomputed as $\lfloor \log_2 W \rceil$. For example, a band with $S = 4$ and a scrunched width of 2 bins has native width 8 samples and `boxcar_log2 = 3`, not the scrunched value of 1.
 
 **Hardware mapping.** Thresholding is a per-neuron comparison, trivial on any neuromorphic device. Full CCL requires global connectivity across the 2D plane, which does not map efficiently onto local neuromorphic routing fabrics. On-chip, it is approximated by lateral inhibition (non-maximum suppression): output neurons suppress neighbours within a radius matching the expected island size, propagating only local maxima. This is sufficient for well-separated detections; the full software CCL is applied on the CPU for quality (Section 2.8). The inhibitory fan-out per neuron scales with the suppression radius.
 
@@ -196,7 +219,9 @@ Each island is characterised by its peak SNR and location $(d^\star, t^\star)$, 
 
 **Cross-band candidate merging.** A bright FRB triggers sidelobe detections in bands adjacent to its true DM band, because the SDG's integer-delay rounding causes leakage across the DM grid. Sidelobe candidates are merged using a greedy SNR-sorted algorithm: candidates are processed in descending SNR order; each un-seeded candidate absorbs all other candidates within configurable DM and time tolerances. The highest-SNR candidate is retained as the group representative.
 
-**Temporal coincidence veto.** Broadband RFI produces simultaneous detections across the full DM axis, while a genuine FRB is concentrated within a narrow DM range determined by its true DM and the SDG sidelobe extent. Candidates within a sliding time window are examined; if the span of DM trial indices in the window exceeds a fraction of the full DM trial grid, all candidates in that window are vetoed. The threshold fraction is chosen so that the wide DM spread of full-band RFI is vetoed while the narrow DM spread of FRB sidelobes is not.
+**Temporal coincidence veto.** Broadband RFI produces simultaneous detections across the full DM axis, while a genuine FRB is concentrated within a narrow DM range determined by its true DM and the SDG sidelobe extent. Candidates within a sliding time window are examined; if the span of DM trial indices in the window exceeds a configurable minimum (`VETO_MIN_DM_SPAN`), all candidates in that window are vetoed. The threshold is chosen so that the wide DM spread of full-band RFI is vetoed while the narrow DM spread of FRB sidelobes is not.
+
+The `VETO_MIN_DM_SPAN` must be set with care when the detection threshold is lowered to improve sensitivity. At lower thresholds, marginal noise candidates near the true DM of an FRB can appear within the same veto time window. If these noise candidates collectively span a large DM-index range, the combined span can exceed a low threshold and veto the real FRB as collateral. For detection thresholds of 5.5$\sigma$–6$\sigma$, a minimum DM-span of $\sim$2000 trials ($\sim$58% of the full Northern Cross grid) prevents false vetoing while still removing broadband RFI that spans the full grid.
 
 **Candidate matching (evaluation only).** For offline evaluation against known injections, candidates are matched to injections using one-to-one greedy assignment sorted by candidate SNR. Each injection and each candidate is claimed at most once, ensuring the number of true positives cannot exceed the number of injections.
 
@@ -247,16 +272,18 @@ The corrected criterion (Section 2.5.2) instead selects the largest $S$ such tha
 |---|---|---|
 | SDG cluster size $C$ | 4 | Matches SpiNNaker 2 QPE tile |
 | SDG branching factor $B$ | 8 | 3-level tree for 256 clusters |
-| Encoding threshold $\theta$ | 1.0$\sigma$ | ~16% spike rate |
-| Detection threshold $\Theta$ | 8$\sigma$ | |
+| Encode mode | thermo | 5 streams at $(0, 0.25, 0.5, 0.75, 1.0)\sigma$ |
+| Encoding threshold $\theta$ | 1.0$\sigma$ | delta / iaf modes only |
+| Max scrunch factor $S_\mathrm{max}$ | 4 | Prevents over-scrunching of narrow pulses |
+| Detection threshold $\Theta$ | 5.5$\sigma$ | |
 | CCL closing element | 9 × 9 | Bridges inter-trial gaps |
-| Minimum island members | 50 | |
+| Minimum island members | 5 | |
 | Boxcar base widths $\mathcal{W}_\mathrm{base}$ | {1,2,4,…,512} samples | |
 | DM-scale smearing factor $\alpha$ | 0.1 | Sets $W_\mathrm{max}$ growth with DM |
 | Merge DM tolerance | 20 pc cm⁻³ | Cross-band sidelobe merging |
 | Merge time tolerance | 200 ms | |
 | Veto time window | 100 ms | |
-| Veto DM-span threshold | 500 DM indices | ~15% of full grid |
+| Veto DM-span threshold | 2000 DM indices | ~58% of full grid |
 | Channel flagging $\kappa$ | 5 | |
 
 #### 4.1.3 DM Trial Grid
@@ -319,7 +346,7 @@ The full 6-band pipeline (encoding + SDG trees, excluding matched filter and det
 |---|---|
 | Total encoding neurons | 6 144 |
 | Total SDG neurons | 124 680 |
-| Total SDG synapses | 925 956 |
+| Total SDG synapses (delta) | 925 956 |
 | History buffer (16-bit) | 38.5 MB |
 | Spike input buffer (1-byte) | 39 KB |
 | SDG neuron/synapse memory | 9.4 MB |
@@ -337,6 +364,17 @@ Per-band breakdown:
 | 32 | 5 630 | 39 908 | 1.39 |
 
 The matched filter and detection layers add approximately 9 000 neurons and 20 000 synapses.
+
+**Encoding-mode synapse scaling.** SDG synapses are partitioned into *leaf synapses* (level-0 connections from encoder neurons to the first cluster layer) and *internal synapses* (levels 1+ tree-to-tree connections). Only leaf synapses scale with the encoding mode; internal synapses are determined entirely by the tree topology and DM grid and are independent of the encoder.
+
+| Encoding mode | Leaf synapse multiplier | Internal synapses |
+|---|---|---|
+| delta | 1× | unchanged |
+| thermo (5 streams) | 5× | unchanged |
+| iaf | 1× | unchanged |
+| float | 1× (32-bit width) | unchanged |
+
+Switching from delta to thermo encoding increases total synapses by a factor of approximately $1 + 4 \times f_\mathrm{leaf}$, where $f_\mathrm{leaf}$ is the fraction of synapses that are leaf-level. For the Northern Cross pipeline this fraction is small (leaf clusters are narrow in DM space), so the total synapse count increase is modest despite the 5× leaf multiplier. The `resource_summary()` function reports the leaf/internal split and the encoding-adjusted total for any configured encode mode.
 
 **Current limitations.**
 

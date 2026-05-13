@@ -86,6 +86,13 @@ def main():
     parser.add_argument("--verbose", default=True, type=bool)
     parser.add_argument("--multi-rate", action="store_true",
                         help="Use multi-rate (time-scrunching) orchestrator")
+    parser.add_argument("--encode-mode", default="delta",
+                        choices=["delta", "iaf", "thermo", "float"],
+                        help="Spike encoding strategy: "
+                             "'delta' = 1-bit threshold (default, neuromorphic); "
+                             "'iaf' = integrate-and-fire, accumulates sub-threshold signal; "
+                             "'thermo' = thermometer code, 5 binary streams at 0–1σ summed; "
+                             "'float' = full z-score float (sensitivity ceiling, no power savings)")
     parser.add_argument("--scrunch-factors", type=int, nargs="+", default=None,
                         metavar="S",
                         help="Explicit scrunch factors (powers of 2). "
@@ -173,6 +180,7 @@ def main():
             cluster_size=args.cluster_size,
             branching_factor=args.branching_factor,
             encoder_threshold=args.encoder_thr,
+            encode_mode=args.encode_mode,
             detection_threshold=args.threshold,
             boxcar_widths_base=(1, 2, 4, 8, 16, 32, 64, 128, 256, 512),
             boxcar_smearing_factor=args.boxcar_smearing,
@@ -203,6 +211,7 @@ def main():
             dm_grid=dm_grid,
             chunk_samples=args.chunk_samples,
             encoder_threshold=args.encoder_thr,
+            encode_mode=args.encode_mode,
             detection_threshold=args.threshold,
             boxcar_widths_base=(1, 2, 4, 8),
             boxcar_smearing_factor=args.boxcar_smearing,

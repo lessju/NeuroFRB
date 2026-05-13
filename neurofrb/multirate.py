@@ -29,7 +29,7 @@ import numpy as np
 
 from .instrument import Instrument, K_DM, channel_delays_samples
 from .sdg import SDGPlan, make_cluster_partition
-from .encoders import delta_encode
+from .encoders import encode
 from .matched_filters import boxcar_matched_filter_dm_scaled_fast
 from .streaming import _detect_candidates_in_plane_ccl
 
@@ -314,6 +314,8 @@ class ScrunchBand:
             "sdg_levels": self.sdg_plan.n_levels,
             "encoder_neurons": self.encoder_neuron_count(),
             "sdg_neurons": plan_report["total_neurons"],
+            "sdg_leaf_synapses": self.sdg_plan.leaf_synapses(),
+            "sdg_internal_synapses": self.sdg_plan.internal_synapses(),
             "sdg_synapses": plan_report["total_synapses"],
             "history_neuron_bytes": neuron_hist,
             "history_spike_input_bytes": spike_hist,
@@ -388,6 +390,7 @@ class MultiRateOrchestrator:
         cluster_size: int = 4,
         branching_factor: int = 4,
         encoder_threshold: float = 1.0,
+        encode_mode: str = "delta",
         detection_threshold: float = 6.0,
         boxcar_widths_base: tuple = (1, 2, 4, 8),
         boxcar_smearing_factor: float = 0.1,
@@ -399,6 +402,7 @@ class MultiRateOrchestrator:
         self.instrument = instrument
         self.dm_max = float(dm_grid.max())
         self.encoder_threshold = encoder_threshold
+        self.encode_mode = encode_mode
         self.detection_threshold = detection_threshold
         self.boxcar_widths_base = boxcar_widths_base
         self.boxcar_smearing_factor = boxcar_smearing_factor
@@ -474,6 +478,16 @@ class MultiRateOrchestrator:
     # Resource accounting
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def encoding_resource_params(encode_mode: str) -> dict:
+        """Return hardware cost parameters for the given encoding mode."""
+        return {
+            "delta": dict(streams_per_channel=1, bits_per_leaf_synapse=1,  encoder_state_bytes=0),
+            "iaf":   dict(streams_per_channel=1, bits_per_leaf_synapse=1,  encoder_state_bytes=8),
+            "thermo":dict(streams_per_channel=5, bits_per_leaf_synapse=1,  encoder_state_bytes=0),
+            "float": dict(streams_per_channel=1, bits_per_leaf_synapse=32, encoder_state_bytes=4),
+        }.get(encode_mode, dict(streams_per_channel=1, bits_per_leaf_synapse=1, encoder_state_bytes=0))
+
     def resource_summary(self, verbose: bool = False) -> dict:
         """Return per-band and aggregate resource counts.
 
@@ -481,24 +495,36 @@ class MultiRateOrchestrator:
           - encoder_memory:         state per encoding neuron (accumulator + threshold)
           - sdg_neuron_synapse_mem: SDG neurons × 16 B + synapses × 8 B
           - history_buffer:         delay-line ring buffers at 16-bit graded output
+
+        Leaf synapses (channel → SDG level-0) scale with encoder streams_per_channel.
+        Internal synapses (SDG level-1+) are independent of the encoding mode.
         """
         band_reports = [b.resource_report() for b in self.bands]
+        enc_params = self.encoding_resource_params(self.encode_mode)
+        streams = enc_params["streams_per_channel"]
 
-        total_enc_neurons    = sum(r["encoder_neurons"]  for r in band_reports)
+        total_enc_neurons    = sum(r["encoder_neurons"]  for r in band_reports) * streams
         total_sdg_neurons    = sum(r["sdg_neurons"]      for r in band_reports)
-        total_synapses       = sum(r["sdg_synapses"]     for r in band_reports)
+        total_leaf_syn       = sum(r["sdg_leaf_synapses"]     for r in band_reports) * streams
+        total_internal_syn   = sum(r["sdg_internal_synapses"] for r in band_reports)
+        total_synapses       = total_leaf_syn + total_internal_syn
         total_hist_neuron_b  = sum(r["history_neuron_bytes"]       for r in band_reports)
         total_hist_spike_b   = sum(r["history_spike_input_bytes"]  for r in band_reports)
         total_history_b      = sum(r["history_buffer_bytes"]       for r in band_reports)
         total_sdg_mem_b      = sum(r["sdg_neuron_synapse_memory_bytes"] for r in band_reports)
-        total_enc_mem_b      = total_enc_neurons * 8  # 8 B per encoding neuron
+        total_enc_mem_b      = total_enc_neurons * max(8, enc_params["encoder_state_bytes"])
         total_mem_b          = total_sdg_mem_b + total_history_b + total_enc_mem_b
 
         summary = {
+            "encode_mode": self.encode_mode,
+            "encoder_streams_per_channel": streams,
+            "encoder_bits_per_leaf_synapse": enc_params["bits_per_leaf_synapse"],
             "bands": band_reports,
             "n_bands": len(self.bands),
             "total_encoder_neurons": total_enc_neurons,
             "total_sdg_neurons": total_sdg_neurons,
+            "total_leaf_synapses": total_leaf_syn,
+            "total_internal_synapses": total_internal_syn,
             "total_sdg_synapses": total_synapses,
             "total_history_neuron_bytes": total_hist_neuron_b,
             "total_history_spike_input_bytes": total_hist_spike_b,
@@ -520,28 +546,36 @@ class MultiRateOrchestrator:
             return f"{b} B"
 
         instr = self.instrument
+        streams = summary["encoder_streams_per_channel"]
+        mode = summary["encode_mode"]
         print(f"\nMultiRateOrchestrator  —  {len(self.bands)} bands, "
               f"DM 0–{self.dm_max:.0f} pc/cm³, "
-              f"native dt={instr.dt_ms:.3f} ms")
+              f"native dt={instr.dt_ms:.3f} ms  |  encode={mode} ({streams} stream/chan)")
         print(f"  {'#':>2} {'S':>4} {'dt(ms)':>7} {'DM range':>18}  "
               f"{'#DM':>5} {'Lvl':>4} {'EncN':>6} {'SDGN':>7} "
               f"{'Syn':>9} {'History':>11} {'SDGmem':>9}")
         print("  " + "-" * 92)
         for i, r in enumerate(summary["bands"]):
+            leaf = r["sdg_leaf_synapses"] * streams
+            total_syn = leaf + r["sdg_internal_synapses"]
             print(f"  {i:>2d} {r['scrunch_factor']:>4d} {r['dt_scrunched_ms']:>7.3f} "
                   f"[{r['dm_min']:>6.0f},{r['dm_max']:>7.0f}]  "
                   f"{r['n_dm_trials']:>5d} {r['sdg_levels']:>4d} "
-                  f"{r['encoder_neurons']:>6d} {r['sdg_neurons']:>7d} "
-                  f"{r['sdg_synapses']:>9d} "
+                  f"{r['encoder_neurons'] * streams:>6d} {r['sdg_neurons']:>7d} "
+                  f"{total_syn:>9d} "
                   f"{_fmt(r['history_buffer_bytes']):>11} "
                   f"{_fmt(r['sdg_neuron_synapse_memory_bytes']):>9}")
         s = summary
+        bits = summary["encoder_bits_per_leaf_synapse"]
         print("  " + "-" * 92)
         print(f"  Encoding neurons   : {s['total_encoder_neurons']:>9d}   "
               f"({_fmt(s['total_encoder_memory_bytes'])})")
         print(f"  SDG neurons        : {s['total_sdg_neurons']:>9d}   "
               f"({_fmt(s['total_sdg_neuron_synapse_memory_bytes'])})")
-        print(f"  SDG synapses       : {s['total_sdg_synapses']:>9d}")
+        print(f"  SDG leaf synapses  : {s['total_leaf_synapses']:>9d}   "
+              f"(×{streams} for {mode}; {bits}-bit each)")
+        print(f"  SDG internal syn.  : {s['total_internal_synapses']:>9d}")
+        print(f"  SDG synapses total : {s['total_sdg_synapses']:>9d}")
         print(f"  History — inter-level (16-bit)  : {_fmt(s['total_history_neuron_bytes'])}")
         print(f"  History — spike input (1-byte)  : {_fmt(s['total_history_spike_input_bytes'])}")
         print(f"  History — total                 : {_fmt(s['total_history_buffer_bytes'])}")
@@ -593,7 +627,7 @@ class MultiRateOrchestrator:
             scrunched = band.scrunch_spec(spec)
             n_t_s = scrunched.shape[1]
 
-            spikes = delta_encode(scrunched, threshold=self.encoder_threshold)
+            spikes = encode(scrunched, mode=self.encode_mode, threshold=self.encoder_threshold)
             plane = run_sdg(spikes, band.sdg_plan)
             del spikes
 
@@ -640,6 +674,7 @@ class MultiRateOrchestrator:
                 c.first_sample        *= S
                 c.last_sample         *= S
                 c.pulse_width_samples *= S
+                c.boxcar_log2 = int(round(np.log2(max(1, c.pulse_width_samples))))
                 c.time_s = c.sample_number * self.instrument.dt_ms * 1e-3
 
             all_candidates.extend(cands)

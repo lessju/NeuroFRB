@@ -341,23 +341,37 @@ class SDGPlan:
     def total_neurons(self) -> int:
         return sum(sum(len(n["configs"]) for n in level) for level in self.levels)
 
-    def total_synapses(self) -> int:
-        """Total synapse count (sum of fan-in across all neurons)."""
+    def leaf_synapses(self) -> int:
+        """Synapses at level 0 only (channel → first cluster layer).
+
+        These scale with the number of encoder streams per channel: switching
+        from delta (1 stream) to thermo (5 streams) multiplies this count by 5.
+        """
         total = 0
-        # Leaf layer: each neuron has cluster_width input synapses
         for n in self.levels[0]:
             cluster_width = n["chan_end"] - n["chan_start"]
             total += cluster_width * len(n["configs"])
-        # Intermediate/root levels: each neuron has fan-in = number of children
+        return total
+
+    def internal_synapses(self) -> int:
+        """Synapses at levels 1+ (tree-to-tree connections).
+
+        Independent of the encoding mode — determined solely by the tree topology
+        and DM grid.
+        """
+        total = 0
         for level in self.levels[1:]:
             for n in level:
                 if n["combine_table"] is None:
                     continue
-                # Take any entry to determine arity
                 any_entry = next(iter(n["combine_table"].values()), None)
                 arity = len(any_entry[0]) if any_entry is not None else 0
                 total += arity * len(n["combine_table"])
         return total
+
+    def total_synapses(self) -> int:
+        """Total synapse count (leaf + internal)."""
+        return self.leaf_synapses() + self.internal_synapses()
 
     def report_plan(self, verbose: bool = False) -> dict:
         """Return a dict with per-level statistics, fan-in/out, and memory estimate.

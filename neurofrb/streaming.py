@@ -26,7 +26,7 @@ from scipy.ndimage import label, find_objects, binary_closing
 import numpy as np
 
 from .instrument import Instrument, channel_delays_samples
-from .encoders import delta_encode
+from .encoders import encode
 from .matched_filters import boxcar_matched_filter_dm_scaled
 from .rfi import preprocess_filterbank
 from .sdg import SDGPlan # , run_sdg
@@ -55,6 +55,7 @@ class StreamingPipelineConfig:
     dm_grid: np.ndarray
     chunk_samples: int = 8000
     encoder_threshold: float = 1.0
+    encode_mode: str = "delta"
     detection_threshold: float = 6.0
     boxcar_widths_base: tuple = (1, 2, 4, 8)
     boxcar_smearing_factor: float = 0.1
@@ -200,7 +201,7 @@ def process_filterbank_stream(
                                         zero_dm_threshold_sigma=zero_dm_threshold_sigma)
 
         # Encode -> spike raster
-        spikes = delta_encode(spec, threshold=config.encoder_threshold)
+        spikes = encode(spec, mode=config.encode_mode, threshold=config.encoder_threshold)
 
         # Run SDG
         from neurofrb.cython.sdg import run_sdg

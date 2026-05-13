@@ -16,7 +16,10 @@ from .instrument import (
 )
 from .synthetic import make_filterbank, inject_frb
 from .encoders import (
+    encode,
     delta_encode,
+    float_encode,
+    iaf_encode,
     graded_encode,
     multi_threshold_encode,
     multi_rate_encode,

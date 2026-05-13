@@ -240,6 +240,7 @@ def _process_one(work: tuple) -> tuple[str, bool, str | None]:
                 cluster_size=cfg["cluster_size"],
                 branching_factor=cfg["branching_factor"],
                 encoder_threshold=cfg["encoder_thr"],
+                encode_mode=cfg["encode_mode"],
                 detection_threshold=cfg["threshold"],
                 boxcar_widths_base=(1, 2, 4, 8, 16, 32, 64, 128, 256, 512),
                 boxcar_smearing_factor=cfg["boxcar_smearing"],
@@ -262,8 +263,9 @@ def _process_one(work: tuple) -> tuple[str, bool, str | None]:
                 dm_grid=dm_grid,
                 chunk_samples=cfg["chunk_samples"],
                 encoder_threshold=cfg["encoder_thr"],
+                encode_mode=cfg["encode_mode"],
                 detection_threshold=cfg["threshold"],
-                boxcar_widths_base=(1, 2, 4, 8, 16, 32, 64, 128, 356, 512, 1024),
+                boxcar_widths_base=(1, 2, 4, 8, 16, 32, 64, 128, 356, 512, 1024, 2048),
                 boxcar_smearing_factor=cfg["boxcar_smearing"],
                 cluster_size=cfg["cluster_size"],
                 branching_factor=cfg["branching_factor"]
@@ -346,6 +348,13 @@ def main() -> None:
                         help="Boxcar DM smearing factor (default: %(default)s)")
     parser.add_argument("--multi-rate", action="store_true",
                         help="Use multi-rate (time-scrunching) orchestrator")
+    parser.add_argument("--encode-mode", default="delta",
+                        choices=["delta", "iaf", "thermo", "float"],
+                        help="Spike encoding strategy: "
+                             "'delta' = 1-bit threshold (default, neuromorphic); "
+                             "'iaf' = integrate-and-fire; "
+                             "'thermo' = thermometer code at (0, 0.25, 0.5, 0.75, 1.0)σ; "
+                             "'float' = full z-score (sensitivity ceiling)")
     parser.add_argument("--scrunch-factors", type=int, nargs="+", default=None,
                         metavar="S",
                         help="Explicit scrunch factors; default: auto-derived")
@@ -469,6 +478,7 @@ def main() -> None:
         "branching_factor": args.branching_factor,
         "boxcar_smearing": args.boxcar_smearing,
         "multi_rate": args.multi_rate,
+        "encode_mode": args.encode_mode,
         "scrunch_factors": args.scrunch_factors,
         "max_scrunch_factor": args.max_scrunch_factor,
         "minimum_members": args.minimum_members,

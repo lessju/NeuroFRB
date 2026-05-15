@@ -20,8 +20,8 @@ from neurofrb import (
     run_taylor,
     FDMTPlan,
     run_fdmt,
-    SDGPlan,
-    run_sdg,
+    SNDPlan,
+    run_snd,
     make_cluster_partition,
 )
 
@@ -72,13 +72,13 @@ def test_fdmt_zero_dm_matches_direct(instr_small):
         )
 
 
-def test_sdg_zero_dm_matches_direct(instr_small, dm_grid_small):
-    """SDG at DM=0 matches direct dedispersion."""
+def test_snd_zero_dm_matches_direct(instr_small, dm_grid_small):
+    """SND at DM=0 matches direct dedispersion."""
     spec = make_filterbank(instr_small, include_frb=True, dm_true=0.0, snr=80.0, seed=42)
     spikes = delta_encode(spec, threshold=1.0)
     direct = direct_dedisperse(spikes, 0.0, instr_small)
-    plan = SDGPlan(instr_small, dm_grid_small)
-    plane = run_sdg(spikes, plan)
+    plan = SNDPlan(instr_small, dm_grid_small)
+    plane = run_snd(spikes, plan)
     row = plane[0]
     finite = row[~np.isnan(row)]
     assert np.allclose(finite[: len(direct)], direct, atol=1e-5)
@@ -105,24 +105,24 @@ def test_taylor_nonzero_dm_matches_direct(instr_small, dm_grid_small):
         )
 
 
-def test_sdg_matches_taylor(instr_small, dm_grid_small):
-    """SDG with default cluster_size=4 produces the same DM-time plane as Taylor."""
+def test_snd_matches_taylor(instr_small, dm_grid_small):
+    """SND with default cluster_size=4 produces the same DM-time plane as Taylor."""
     spec = make_filterbank(instr_small, include_frb=True, dm_true=50.0, snr=200.0, seed=42)
     spikes = delta_encode(spec, threshold=0.001)
     taylor_plan = TaylorPlan(instr_small, dm_grid_small)
-    sdg_plan = SDGPlan(instr_small, dm_grid_small)
+    snd_plan = SNDPlan(instr_small, dm_grid_small)
     taylor_plane = run_taylor(spikes, taylor_plan)
-    sdg_plane = run_sdg(spikes, sdg_plan)
-    # Compare per row; note that Taylor and SDG compute the same arithmetic via
+    snd_plane = run_snd(spikes, snd_plan)
+    # Compare per row; note that Taylor and SND compute the same arithmetic via
     # different group structures, so they should match exactly (not just up to
     # floating-point noise).
     for k in range(0, len(dm_grid_small), max(1, len(dm_grid_small) // 20)):
         ta = taylor_plane[k]
-        sd = sdg_plane[k]
+        sd = snd_plane[k]
         valid = ~(np.isnan(ta) | np.isnan(sd))
         if not valid.any():
             continue
-        assert np.allclose(ta[valid], sd[valid], atol=1e-5), f"SDG and Taylor disagree at DM idx {k}"
+        assert np.allclose(ta[valid], sd[valid], atol=1e-5), f"SND and Taylor disagree at DM idx {k}"
 
 
 def test_fdmt_no_smear_doesnt_replicate_single_spike(instr_small):
@@ -177,8 +177,8 @@ def test_planning_neuron_counts_consistent(instr_small):
     dm_grid = integer_delta_dm_grid(max_dm=100.0, instrument=instr_small)
     taylor = TaylorPlan(instr_small, dm_grid)
     fdmt = FDMTPlan(instr_small, max_dm=100.0)
-    sdg = SDGPlan(instr_small, dm_grid)
-    for name, plan in [("Taylor", taylor), ("FDMT", fdmt), ("SDG", sdg)]:
+    snd = SNDPlan(instr_small, dm_grid)
+    for name, plan in [("Taylor", taylor), ("FDMT", fdmt), ("SND", snd)]:
         assert plan.total_neurons() > 0, f"{name} has zero neurons"
         assert plan.total_synapses() > 0, f"{name} has zero synapses"
 

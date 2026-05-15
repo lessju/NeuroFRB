@@ -18,7 +18,7 @@ class Instrument:
 
     f_centre_mhz: float = 408.0
     bw_mhz: float = 16.0
-    n_chan: int = 512
+    n_chan: int = 1024
     dt_ms: float = 0.5
     t_total_ms: float = 600.0
 

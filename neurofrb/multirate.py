@@ -1,7 +1,7 @@
-"""Multi-rate (time-scrunching) orchestrator for SDG dedispersion.
+"""Multi-rate (time-scrunching) orchestrator for SND dedispersion.
 
 At high DMs, intra-channel dispersion smearing spreads each pulse over multiple
-native time samples. Running SDG at native time resolution then requires very
+native time samples. Running SND at native time resolution then requires very
 wide boxcars, accumulating excess noise. Instead we time-scrunch the input
 before encoding — averaging N native samples into one scrunched sample — so the
 smearing occupies O(1) scrunched samples, exactly as Heimdall does.
@@ -9,13 +9,13 @@ smearing occupies O(1) scrunched samples, exactly as Heimdall does.
 On neuromorphic hardware this maps naturally: encoding neurons for a scrunched
 band have a longer integration window (membrane time constant ∝ scrunch_factor).
 The raw data is broadcast to all encoder sets in parallel; each set feeds its
-own SDG tree.
+own SND tree.
 
 Architecture
 ------------
-Raw data ──broadcast──► encoder set S=1  ──► SDG tree for DM [0,   DM_1)
-                       ► encoder set S=4  ──► SDG tree for DM [DM_1, DM_2)
-                       ► encoder set S=16 ──► SDG tree for DM [DM_2, DM_max]
+Raw data ──broadcast──► encoder set S=1  ──► SND tree for DM [0,   DM_1)
+                       ► encoder set S=4  ──► SND tree for DM [DM_1, DM_2)
+                       ► encoder set S=16 ──► SND tree for DM [DM_2, DM_max]
                                     ↓
                           per-tree matched filter + candidate detection
                                     ↓
@@ -28,10 +28,107 @@ import math
 import numpy as np
 
 from .instrument import Instrument, K_DM, channel_delays_samples
-from .sdg import SDGPlan, make_cluster_partition
+from .snd import SNDPlan, make_cluster_partition
 from .encoders import encode
 from .matched_filters import boxcar_matched_filter_dm_scaled_fast
 from .streaming import _detect_candidates_in_plane_ccl
+
+
+# ---------------------------------------------------------------------------
+# Neuron state sizing
+# ---------------------------------------------------------------------------
+
+def _round_to_hw_bits(n: int) -> int:
+    """Round a bit-count up to the nearest hardware-natural width: 1, 2, 4, or 8."""
+    for w in (1, 2, 4, 8):
+        if n <= w:
+            return w
+    return 8  # cap; multi-byte handled by caller
+
+
+def _bits_to_hw_bytes(n_bits: int) -> float:
+    """Convert a bit-count to a hardware-natural storage size in bytes.
+
+    For sub-byte widths uses the {1, 2, 4, 8}-bit grid (returnable as a
+    fraction of a byte).  For wider values rounds up to the nearest whole byte.
+    """
+    if n_bits <= 1: return 1 / 8
+    if n_bits <= 2: return 2 / 8
+    if n_bits <= 4: return 4 / 8
+    if n_bits <= 8: return 1
+    return math.ceil(n_bits / 8)
+
+
+def snd_synapse_bytes(
+    max_delay: int,
+    routing_key_bytes: int = 4,
+) -> float:
+    """Minimum per-synapse SRAM cost for an SND tree connection, in bytes.
+
+    SND synapses have no learned weight (the accumulate-by-1 is implicit), so
+    the only variable data per synapse is the ring-buffer read offset (delay).
+    The delay field is sized to the actual maximum delay in the tree plan,
+    rounded up to a hardware-natural bit width.
+
+    Parameters
+    ----------
+    max_delay : maximum integer delay value across the full SND plan
+        (from ``SNDPlan.max_delay_samples()``).
+    routing_key_bytes : source-address overhead per synapse.
+        SpiNNaker 2 uses 4-byte multicast routing keys (hardware floor).
+        Loihi 2 local axon indices are 13 bits → 2 bytes.
+        Default 4 (SpiNNaker 2 conservative).
+
+    Returns
+    -------
+    bytes per synapse (may be fractional if delay fits in a nibble/2-bit field).
+    """
+    delay_bytes = _bits_to_hw_bytes(max_delay.bit_length())
+    return routing_key_bytes + delay_bytes
+
+
+def snd_neuron_state_bytes(
+    binary_mode: bool,
+    graded_cap: int,
+    branching_factor: int,
+    cluster_size: int,
+) -> float:
+    """Minimum per-neuron SRAM state for an SND tree node, in bytes.
+
+    SND neurons use a hard reset (accumulator clears every timestep), so there
+    is no leaky membrane potential to store.  The only persistent state is the
+    accumulator register and the threshold constant.  Bit-widths are rounded to
+    the nearest hardware-natural size {1, 2, 4, 8} bits, matching what both
+    SpiNNaker 2 (software-defined Cortex-M4F neuron models, fully configurable)
+    and Loihi 2 (configurable compartment precision, 8-bit minimum) can realise.
+
+    Encoders and matched filters operate at full float32 precision and are NOT
+    covered by this function.
+
+    Returns
+    -------
+    bytes per neuron (may be fractional, e.g. 0.5 for two neurons packed per byte).
+    """
+    max_fanin = max(branching_factor, cluster_size)
+
+    if binary_mode:
+        # Accumulator: sum of B binary {0,1} inputs; max = branching_factor (or
+        # cluster_size for leaf nodes).  Threshold K_I in the same range.
+        acc_bits = _round_to_hw_bits(max_fanin.bit_length())   # e.g. 8→4 bits
+        thr_bits = _round_to_hw_bits(max_fanin.bit_length())   # same range
+        return (acc_bits + thr_bits) / 8                       # 1 byte for B=8
+
+    if graded_cap > 0:
+        # Accumulator: sum of B graded inputs each ≤ cap; max = B × cap.
+        # Threshold constant = cap (a 4-bit value for cap ≤ 15).
+        acc_max = max_fanin * graded_cap                       # e.g. 120 for B=8, cap=15
+        acc_bits = _round_to_hw_bits(acc_max.bit_length())     # 120 → 7 bits → 8 bits
+        thr_bits = _round_to_hw_bits(graded_cap.bit_length())  # 15  → 4 bits → 4 bits
+        total_bits = acc_bits + thr_bits                       # 12 bits
+        return math.ceil(total_bits / 8)                       # 2 bytes
+
+    # Float mode: float32 accumulator + float32 threshold = 8 bytes.
+    return 8.0
 
 
 # ---------------------------------------------------------------------------
@@ -39,11 +136,11 @@ from .streaming import _detect_candidates_in_plane_ccl
 # ---------------------------------------------------------------------------
 
 def compute_neuron_history_depths(
-    plan: "SDGPlan",
+    plan: "SNDPlan",
 ) -> tuple[list[list[np.ndarray]], int]:
     """Compute exact per-neuron inter-level buffer depth for pipelined hardware.
 
-    In a pipelined SDG implementation each level-L neuron must hold a ring
+    In a pipelined SND implementation each level-L neuron must hold a ring
     buffer of its past output values so that level-(L+1) parents can read them
     with the required time shift.  The minimum buffer depth for a given neuron
     is the maximum shift any parent config will ever request from it.
@@ -54,7 +151,7 @@ def compute_neuron_history_depths(
 
     Parameters
     ----------
-    plan : SDGPlan — the pre-built tree.
+    plan : SNDPlan — the pre-built tree.
 
     Returns
     -------
@@ -91,16 +188,16 @@ def compute_neuron_history_depths(
 
 
 def history_buffer_bytes(
-    plan: "SDGPlan",
+    plan: "SNDPlan",
     n_chan: int,
     output_bits: int = 16,
     input_bits: int = 8,
 ) -> tuple[int, int, int]:
-    """Total history buffer memory for a pipelined SDG tree.
+    """Total history buffer memory for a pipelined SND tree.
 
     Parameters
     ----------
-    plan : SDGPlan
+    plan : SNDPlan
     n_chan : int — number of input channels (for the spike ring buffer).
     output_bits : int — bits per sample in inter-level delay buffers.
         32 for float mode (float32 accumulation, no cap).
@@ -170,13 +267,13 @@ def auto_scrunch_bands(
     instrument: Instrument,
     min_pulse_width_ms: float = 0.0,
 ) -> list[tuple[int, float, float]]:
-    """Derive (scrunch_factor, dm_lo, dm_hi) bands from the SDG delay-quantisation criterion.
+    """Derive (scrunch_factor, dm_lo, dm_hi) bands from the SND delay-quantisation criterion.
 
     For each DM the scrunch factor S is the **largest** power of 2 satisfying:
 
         S * dt  <=  sqrt(smearing(DM)^2 + min_pulse_width_ms^2)
 
-    This ensures the SDG integer-delay quantisation error (±S/2 native samples)
+    This ensures the SND integer-delay quantisation error (±S/2 native samples)
     does not exceed the effective pulse width, preventing signal loss when the
     pulse is narrow relative to the scrunched bin.
 
@@ -262,7 +359,7 @@ def manual_scrunch_bands(
 class ScrunchBand:
     """One (scrunch_factor, DM_range) band in the multi-rate pipeline.
 
-    The SDGPlan is built with a modified Instrument where dt_ms is multiplied
+    The SNDPlan is built with a modified Instrument where dt_ms is multiplied
     by scrunch_factor, so the tree's internal delay calculations operate in
     scrunched-sample units.
     """
@@ -270,7 +367,7 @@ class ScrunchBand:
     dm_min: float
     dm_max: float
     dm_grid: np.ndarray
-    sdg_plan: SDGPlan
+    snd_plan: SNDPlan
     instrument_native: Instrument
 
     @property
@@ -305,11 +402,13 @@ class ScrunchBand:
         """One integrating encoding neuron per input channel."""
         return self.instrument_native.n_chan
 
-    def resource_report(self, output_bits: int = 16) -> dict:
-        plan_report = self.sdg_plan.report_plan()
+    def resource_report(self, output_bits: int = 16, bytes_per_neuron: float = 16,
+                        bytes_per_synapse: float = 8) -> dict:
+        plan_report = self.snd_plan.report_plan(bytes_per_neuron=bytes_per_neuron,
+                                                bytes_per_synapse=bytes_per_synapse)
         n_chan = self.instrument_native.n_chan
         neuron_hist, spike_hist, total_hist = history_buffer_bytes(
-            self.sdg_plan, n_chan, output_bits=output_bits, input_bits=1
+            self.snd_plan, n_chan, output_bits=output_bits, input_bits=1
         )
         return {
             "scrunch_factor": self.scrunch_factor,
@@ -317,16 +416,16 @@ class ScrunchBand:
             "dm_min": self.dm_min,
             "dm_max": self.dm_max,
             "n_dm_trials": len(self.dm_grid),
-            "sdg_levels": self.sdg_plan.n_levels,
+            "snd_levels": self.snd_plan.n_levels,
             "encoder_neurons": self.encoder_neuron_count(),
-            "sdg_neurons": plan_report["total_neurons"],
-            "sdg_leaf_synapses": self.sdg_plan.leaf_synapses(),
-            "sdg_internal_synapses": self.sdg_plan.internal_synapses(),
-            "sdg_synapses": plan_report["total_synapses"],
+            "snd_neurons": plan_report["total_neurons"],
+            "snd_leaf_synapses": self.snd_plan.leaf_synapses(),
+            "snd_internal_synapses": self.snd_plan.internal_synapses(),
+            "snd_synapses": plan_report["total_synapses"],
             "history_neuron_bytes": neuron_hist,
             "history_spike_input_bytes": spike_hist,
             "history_buffer_bytes": total_hist,
-            "sdg_neuron_synapse_memory_bytes": plan_report["memory_bytes_estimate"],
+            "snd_neuron_synapse_memory_bytes": plan_report["memory_bytes_estimate"],
         }
 
 
@@ -335,7 +434,7 @@ class ScrunchBand:
 # ---------------------------------------------------------------------------
 
 class MultiRateOrchestrator:
-    """Coordinates multiple SDG trees, one per time-scrunch factor.
+    """Coordinates multiple SND trees, one per time-scrunch factor.
 
     Each tree covers a DM sub-range matched to its scrunch factor so that the
     dedispersed time resolution stays close to the intra-channel smearing at
@@ -356,7 +455,7 @@ class MultiRateOrchestrator:
         quantisation criterion (see auto_scrunch_bands).
     min_pulse_width_ms : float
         Minimum expected FRB pulse width in ms, used when auto-deriving bands.
-        Shifts band boundaries so S stays small enough that the SDG quantisation
+        Shifts band boundaries so S stays small enough that the SND quantisation
         error does not exceed the effective (intrinsic + smearing) pulse width.
     max_scrunch_factor : int or None
         Hard cap on the scrunch factor.  Any auto-derived band with S >
@@ -371,9 +470,9 @@ class MultiRateOrchestrator:
         (which produce small islands of 2-3 time bins × a few DM trials) are
         not filtered out.  Increase to reduce false positives from isolated noise.
     cluster_size, branching_factor : int
-        Passed to SDGPlan.
+        Passed to SNDPlan.
     graded_cap : int
-        Graded tree mode cap value (mode B).  Each SDG node emits
+        Graded tree mode cap value (mode B).  Each SND node emits
         min(sum_of_inputs, graded_cap) as an integer count; 0 = disabled.
         15 (4-bit) is recommended.  Mutually exclusive with leaf/internal
         thresholds (binary mode).
@@ -482,7 +581,7 @@ class MultiRateOrchestrator:
             partition = make_cluster_partition(
                 instrument.n_chan, cluster_size, balanced=True
             )
-            plan = SDGPlan(
+            plan = SNDPlan(
                 instr_s, band_dm_grid,
                 cluster_partition=partition,
                 branching_factor=branching_factor,
@@ -492,7 +591,7 @@ class MultiRateOrchestrator:
                 dm_min=float(band_dm_grid.min()),
                 dm_max=float(band_dm_grid.max()),
                 dm_grid=band_dm_grid,
-                sdg_plan=plan,
+                snd_plan=plan,
                 instrument_native=instrument,
             ))
 
@@ -521,18 +620,21 @@ class MultiRateOrchestrator:
         """Return per-band and aggregate resource counts.
 
         Memory breakdown:
-          - encoder_memory:         state per encoding neuron (accumulator + threshold)
-          - sdg_neuron_synapse_mem: SDG neurons × 16 B + synapses × 8 B
+          - encoder_memory:         state per encoding neuron (accumulator + threshold);
+                                    encoders and matched filters always use full float32.
+          - snd_neuron_synapse_mem: SND neuron state + synapse routing (mode-dependent);
+                                    neuron state uses tight bit-width bounds — binary=1 B,
+                                    graded=2 B, float=8 B — rounded to {1,2,4,8}-bit widths.
           - history_buffer:         delay-line ring buffers; bit-width depends on tree
-                                    mode (A binary=1-bit, B graded=4-bit, C float=32-bit)
+                                    mode (A binary=1-bit, B graded=4-bit, C float=32-bit).
 
-        Leaf synapses (channel → SDG level-0) scale with encoder streams_per_channel.
-        Internal synapses (SDG level-1+) are independent of the encoding mode.
+        Leaf synapses (channel → SND level-0) scale with encoder streams_per_channel.
+        Internal synapses (SND level-1+) are independent of the encoding mode.
         """
-        # Three tree modes, each with a different history buffer bit-width:
-        #   A. Binary  (leaf/internal thresholds > 0): {0,1} → 1-bit packed
-        #   B. Graded  (graded_cap > 0): integer counts 0–cap → 4-bit (cap ≤ 15)
-        #   C. Float   (both == 0): float32 accumulation → 32-bit
+        # Three tree modes, each with a different history-buffer bit-width and
+        # per-neuron state size.  SND neurons hard-reset every timestep (no leaky
+        # integration), so the per-neuron state is just the working accumulator
+        # plus a threshold constant — far smaller than a generic LIF neuron.
         binary_mode = self.leaf_threshold > 0 or self.internal_threshold > 0
         if binary_mode:
             history_output_bits = 1
@@ -540,21 +642,45 @@ class MultiRateOrchestrator:
             history_output_bits = 4
         else:
             history_output_bits = 32
-        band_reports = [b.resource_report(output_bits=history_output_bits) for b in self.bands]
+        if self.bands:
+            first_plan = self.bands[0].snd_plan
+            branching_factor = first_plan.branching_factor
+            # Cluster size = channel span of the first leaf node in the plan
+            cluster_size = (first_plan.cluster_partition[0][1]
+                            - first_plan.cluster_partition[0][0])
+        else:
+            branching_factor, cluster_size = 8, 4
+        neuron_bytes = snd_neuron_state_bytes(
+            binary_mode=binary_mode,
+            graded_cap=self.graded_cap,
+            branching_factor=branching_factor,
+            cluster_size=cluster_size,
+        )
+        # Synapse delay field: sized to the largest ring-buffer offset in each
+        # band's plan.  No weight field (SND always accumulates by 1).
+        # Routing key: 4-byte SpiNNaker 2 hardware floor.
+        band_reports = [
+            b.resource_report(
+                output_bits=history_output_bits,
+                bytes_per_neuron=neuron_bytes,
+                bytes_per_synapse=snd_synapse_bytes(b.snd_plan.max_delay_samples()),
+            )
+            for b in self.bands
+        ]
         enc_params = self.encoding_resource_params(self.encode_mode)
         streams = enc_params["streams_per_channel"]
 
         total_enc_neurons    = sum(r["encoder_neurons"]  for r in band_reports) * streams
-        total_sdg_neurons    = sum(r["sdg_neurons"]      for r in band_reports)
-        total_leaf_syn       = sum(r["sdg_leaf_synapses"]     for r in band_reports) * streams
-        total_internal_syn   = sum(r["sdg_internal_synapses"] for r in band_reports)
+        total_snd_neurons    = sum(r["snd_neurons"]      for r in band_reports)
+        total_leaf_syn       = sum(r["snd_leaf_synapses"]     for r in band_reports) * streams
+        total_internal_syn   = sum(r["snd_internal_synapses"] for r in band_reports)
         total_synapses       = total_leaf_syn + total_internal_syn
         total_hist_neuron_b  = sum(r["history_neuron_bytes"]       for r in band_reports)
         total_hist_spike_b   = sum(r["history_spike_input_bytes"]  for r in band_reports)
         total_history_b      = sum(r["history_buffer_bytes"]       for r in band_reports)
-        total_sdg_mem_b      = sum(r["sdg_neuron_synapse_memory_bytes"] for r in band_reports)
+        total_snd_mem_b      = sum(r["snd_neuron_synapse_memory_bytes"] for r in band_reports)
         total_enc_mem_b      = total_enc_neurons * max(8, enc_params["encoder_state_bytes"])
-        total_mem_b          = total_sdg_mem_b + total_history_b + total_enc_mem_b
+        total_mem_b          = total_snd_mem_b + total_history_b + total_enc_mem_b
 
         summary = {
             "encode_mode": self.encode_mode,
@@ -562,19 +688,23 @@ class MultiRateOrchestrator:
             "internal_threshold": self.internal_threshold,
             "graded_cap": self.graded_cap,
             "history_output_bits": history_output_bits,
+            "snd_neuron_state_bytes": neuron_bytes,
+            "snd_synapse_bytes_per_synapse": [
+                snd_synapse_bytes(b.snd_plan.max_delay_samples()) for b in self.bands
+            ],
             "encoder_streams_per_channel": streams,
             "encoder_bits_per_leaf_synapse": enc_params["bits_per_leaf_synapse"],
             "bands": band_reports,
             "n_bands": len(self.bands),
             "total_encoder_neurons": total_enc_neurons,
-            "total_sdg_neurons": total_sdg_neurons,
+            "total_snd_neurons": total_snd_neurons,
             "total_leaf_synapses": total_leaf_syn,
             "total_internal_synapses": total_internal_syn,
-            "total_sdg_synapses": total_synapses,
+            "total_snd_synapses": total_synapses,
             "total_history_neuron_bytes": total_hist_neuron_b,
             "total_history_spike_input_bytes": total_hist_spike_b,
             "total_history_buffer_bytes": total_history_b,
-            "total_sdg_neuron_synapse_memory_bytes": total_sdg_mem_b,
+            "total_snd_neuron_synapse_memory_bytes": total_snd_mem_b,
             "total_encoder_memory_bytes": total_enc_mem_b,
             "total_memory_bytes": total_mem_b,
         }
@@ -624,23 +754,23 @@ class MultiRateOrchestrator:
               f"{'#DM':>5} {'neurons':>8} {'synapses':>9} {'ring buf':>9}")
         print("  " + "─" * 72)
         for i, r in enumerate(s["bands"]):
-            n_syn = r["sdg_leaf_synapses"] * streams + r["sdg_internal_synapses"]
+            n_syn = r["snd_leaf_synapses"] * streams + r["snd_internal_synapses"]
             print(f"  {i:>2d} {r['scrunch_factor']:>4d} {r['dt_scrunched_ms']:>7.3f} "
                   f"[{r['dm_min']:>5.0f},{r['dm_max']:>6.0f}]  "
                   f"{r['n_dm_trials']:>5d} "
-                  f"{r['encoder_neurons']*streams + r['sdg_neurons']:>8d} "
+                  f"{r['encoder_neurons']*streams + r['snd_neurons']:>8d} "
                   f"{n_syn:>9d} "
                   f"{_fmt(r['history_buffer_bytes']):>9}")
         print("  " + "─" * 72)
 
         # ── Neuron / synapse totals ───────────────────────────────────────────
-        n_total = s["total_encoder_neurons"] + s["total_sdg_neurons"]
+        n_total = s["total_encoder_neurons"] + s["total_snd_neurons"]
         print(f"  Neurons   : {s['total_encoder_neurons']:>7d} enc + "
-              f"{s['total_sdg_neurons']:>7d} SDG  =  {n_total:>7d} total")
+              f"{s['total_snd_neurons']:>7d} SND  =  {n_total:>7d} total")
         print(f"  Synapses  : {s['total_leaf_synapses']:>7d} leaf ({bits}-bit, ×{streams}) + "
-              f"{s['total_internal_synapses']:>7d} internal  =  {s['total_sdg_synapses']:>7d} total")
-        sdg_mem = s["total_sdg_neuron_synapse_memory_bytes"] + s["total_encoder_memory_bytes"]
-        print(f"  SDG+enc memory (neurons & synapses): {_fmt(sdg_mem)}")
+              f"{s['total_internal_synapses']:>7d} internal  =  {s['total_snd_synapses']:>7d} total")
+        snd_mem = s["total_snd_neuron_synapse_memory_bytes"] + s["total_encoder_memory_bytes"]
+        print(f"  SND+enc memory (neurons & synapses): {_fmt(snd_mem)}")
 
         # ── History ring-buffer comparison across all three tree modes ────────
         _on_chip  = 19 << 20   # SpiNNaker 2 on-chip SRAM
@@ -657,8 +787,8 @@ class MultiRateOrchestrator:
                              ("C — float   (32-bit)", 32)]:
             nb       = neuron_b_32 * _bits // 32
             hist_tot = nb + spike_b
-            tot_mem  = hist_tot + sdg_mem
-            c        = _chips(tot_mem, n_total, s["total_sdg_synapses"])
+            tot_mem  = hist_tot + snd_mem
+            c        = _chips(tot_mem, n_total, s["total_snd_synapses"])
             c_str    = "1 chip ✓" if c <= 1.0 else f"~{int(np.ceil(c))} chips"
             sram_str = "on-chip ✓" if hist_tot <= _on_chip else f"DRAM (+{_fmt(hist_tot - _on_chip)})"
             cur      = " ◀" if _bits == hist_bits else ""
@@ -682,7 +812,7 @@ class MultiRateOrchestrator:
             S = band.scrunch_factor
             n_chan = band.instrument_native.n_chan
             _, _, total_bytes = history_buffer_bytes(
-                band.sdg_plan, n_chan, output_bits=output_bits, input_bits=1
+                band.snd_plan, n_chan, output_bits=output_bits, input_bits=1
             )
             dt_scrunched_ms = band.instrument_native.dt_ms * S
             power_tracker.record_dram_buffer(
@@ -719,7 +849,7 @@ class MultiRateOrchestrator:
             deduplicate cross-band sidelobe detections before returning.
         dm_tol, t_tol_ms : tolerances forwarded to merge_multiband_candidates.
         """
-        from neurofrb.cython.sdg import run_sdg
+        from neurofrb.cython.snd import run_snd
 
         all_candidates = []
 
@@ -737,12 +867,12 @@ class MultiRateOrchestrator:
                     band.instrument_native.dt_ms * S,
                 )
 
-            plane = run_sdg(spikes, band.sdg_plan,
+            plane = run_snd(spikes, band.snd_plan,
                             leaf_threshold=self.leaf_threshold,
                             internal_threshold=self.internal_threshold,
                             graded_cap=self.graded_cap,
                             power_tracker=power_tracker,
-                            stage_prefix=f"SDG (S={S})")
+                            stage_prefix=f"SND (S={S})")
             del spikes
 
             if power_tracker is not None:
@@ -769,7 +899,7 @@ class MultiRateOrchestrator:
             del plane
 
             # Compute the per-band valid output range.
-            # For chunk 0: skip the band's own warm-up region (SDG delay lines need
+            # For chunk 0: skip the band's own warm-up region (SND delay lines need
             # to be fully loaded before the first output is reliable).
             # For subsequent chunks: native_overlap is the global overlap (set by the
             # widest band).  This band's own sweep is shorter, so (native_overlap -
@@ -823,7 +953,7 @@ def merge_multiband_candidates(
     """Deduplicate candidates from multiple bands that correspond to the same event.
 
     A bright pulse can produce off-DM sidelobe detections in bands adjacent to
-    the one containing the true DM, because the SDG tree response is not perfectly
+    the one containing the true DM, because the SND tree response is not perfectly
     localised in DM.  This function groups candidates that are close in (DM, time)
     and keeps only the highest-S/N representative of each group, summing the member
     counts of absorbed candidates into the survivor.
@@ -946,7 +1076,7 @@ def process_filterbank_stream_multirate(
     zero_dm_threshold_sigma: float | None = None,
     power_tracker=None,
 ) -> list:
-    """Run the multi-rate SDG pipeline on a filterbank stream.
+    """Run the multi-rate SND pipeline on a filterbank stream.
 
     Parameters
     ----------

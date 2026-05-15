@@ -1,11 +1,11 @@
 from dataclasses import dataclass, field
 import numpy as np
 
-from neurofrb.cython.sdg_kernels import combine_node_cython, run_cluster_layer_cython
+from neurofrb.cython.snd_kernels import combine_node_cython, run_cluster_layer_cython
 
 
 def _count_level(arrays: list, dt_ms: float, name: str, power_tracker) -> None:
-    """Count spike events across all node arrays at one SDG level and record them."""
+    """Count spike events across all node arrays at one SND level and record them."""
     total_spikes = 0
     total_nt = 0
     n_neurons = 0
@@ -43,11 +43,11 @@ def _run_cluster_layer(spike_padded: np.ndarray, plan, n_t: int,
     return cluster_outputs, cluster_lengths
 
 
-def run_sdg(spike_input: np.ndarray, plan,
+def run_snd(spike_input: np.ndarray, plan,
             leaf_threshold: int = 0, internal_threshold: int = 0,
             graded_cap: int = 0,
-            power_tracker=None, stage_prefix: str = "SDG") -> np.ndarray:
-    """Run the SDG tree on spike_input and return the DM-time output plane.
+            power_tracker=None, stage_prefix: str = "SND") -> np.ndarray:
+    """Run the SND tree on spike_input and return the DM-time output plane.
 
     Three tree modes (select at most one):
 
@@ -68,7 +68,7 @@ def run_sdg(spike_input: np.ndarray, plan,
     Parameters
     ----------
     spike_input : (n_chan, n_t) float32 — encoded channel spikes.
-    plan : SDGPlan with pre-computed tree structure.
+    plan : SNDPlan with pre-computed tree structure.
     leaf_threshold : int — binary threshold at leaf level (mode A).
     internal_threshold : int — binary threshold at internal levels (mode A).
     graded_cap : int — integer cap applied after each accumulation (mode B).

@@ -18,8 +18,8 @@ from neurofrb import (
     run_taylor,
     FDMTPlan,
     run_fdmt,
-    SDGPlan,
-    run_sdg,
+    SNDPlan,
+    run_snd,
 )
 
 DM_INJECT = 50.0
@@ -54,11 +54,11 @@ def run_one(method, snr, seed_s, seed_n, n_chan, t_total_ms, max_dm):
         dm_grid = plan.root_dm_grid()
         target_dm_idx = int(np.argmin(np.abs(dm_grid - DM_INJECT)))
 
-    elif method == "sdg":
+    elif method == "snd":
         dm_grid = integer_delta_dm_grid(max_dm=max_dm, instrument=instr)
-        plan = SDGPlan(instr, dm_grid)
-        signal_plane = run_sdg(spikes_signal, plan)
-        noise_plane = run_sdg(spikes_noise, plan)
+        plan = SNDPlan(instr, dm_grid)
+        signal_plane = run_snd(spikes_signal, plan)
+        noise_plane = run_snd(spikes_noise, plan)
         target_dm_idx = int(np.argmin(np.abs(dm_grid - DM_INJECT)))
 
     else:

@@ -21,8 +21,8 @@ from neurofrb import (
     run_taylor,
     FDMTPlan,
     run_fdmt,
-    SDGPlan,
-    run_sdg,
+    SNDPlan,
+    run_snd,
 )
 
 
@@ -57,8 +57,8 @@ def main():
     fdmt = FDMTPlan(instr, max_dm=300.0)
     print(f"  FDMT:   {fdmt.total_neurons():>7d} neurons, {fdmt.total_synapses():>7d} synapses ({time.time()-t0:.1f}s)")
     t0 = time.time()
-    sdg = SDGPlan(instr, dm_grid)
-    print(f"  SDG:    {sdg.total_neurons():>7d} neurons, {sdg.total_synapses():>7d} synapses ({time.time()-t0:.1f}s)")
+    snd = SNDPlan(instr, dm_grid)
+    print(f"  SND:    {snd.total_neurons():>7d} neurons, {snd.total_synapses():>7d} synapses ({time.time()-t0:.1f}s)")
     print()
 
     # Run all and time
@@ -79,9 +79,9 @@ def main():
     print(f"  FDMT no_smear x 2: {time.time()-t0:.1f}s")
 
     t0 = time.time()
-    sdg_signal = run_sdg(spikes_signal, sdg)
-    sdg_noise = run_sdg(spikes_noise, sdg)
-    print(f"  SDG x 2: {time.time()-t0:.1f}s\n")
+    snd_signal = run_snd(spikes_signal, snd)
+    snd_noise = run_snd(spikes_noise, snd)
+    print(f"  SND x 2: {time.time()-t0:.1f}s\n")
 
     # Detection significance with FAIR matched filter
     target_dm_idx = int(np.argmin(np.abs(dm_grid - DM_TRUE)))
@@ -95,7 +95,7 @@ def main():
         ("Taylor", taylor_signal, taylor_noise, target_dm_idx),
         ("FDMT cumsum", fdmt_cs_signal, fdmt_cs_noise, target_dm_idx_fdmt),
         ("FDMT no_smear", fdmt_ns_signal, fdmt_ns_noise, target_dm_idx_fdmt),
-        ("SDG", sdg_signal, sdg_noise, target_dm_idx),
+        ("SND", snd_signal, snd_noise, target_dm_idx),
     ]:
         result = detection_significance(signal, noise, idx, target_t_idx)
         print(
@@ -116,7 +116,7 @@ def main():
 
     taylor_mf = mf(taylor_signal, taylor_noise)
     fdmt_ns_mf = mf(fdmt_ns_signal, fdmt_ns_noise)
-    sdg_mf = mf(sdg_signal, sdg_noise)
+    snd_mf = mf(snd_signal, snd_noise)
     fdmt_cs_mf = mf(fdmt_cs_signal, fdmt_cs_noise)
 
     fig, axes = plt.subplots(2, 2, figsize=(15, 10))
@@ -126,7 +126,7 @@ def main():
     for ax, plane, name, extent in [
         (axes[0, 0], taylor_mf, "Taylor tree (matched filter)", extent_taylor),
         (axes[0, 1], fdmt_ns_mf, "FDMT no_smear (matched filter)", extent_fdmt),
-        (axes[1, 0], sdg_mf, "SDG (matched filter)", extent_taylor),
+        (axes[1, 0], snd_mf, "SND (matched filter)", extent_taylor),
         (axes[1, 1], fdmt_cs_mf, "FDMT cumsum (matched filter)", extent_fdmt),
     ]:
         finite = plane[np.isfinite(plane)]

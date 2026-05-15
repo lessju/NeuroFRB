@@ -40,8 +40,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-_COLORS = {"sdg": "tab:green", "heimdall": "tab:red"}
-_LABELS = {"sdg": "SDG", "heimdall": "Heimdall"}
+_COLORS = {"snd": "tab:green", "heimdall": "tab:red"}
+_LABELS = {"snd": "SND", "heimdall": "Heimdall"}
 
 
 # ---------------------------------------------------------------------------
@@ -54,8 +54,8 @@ def _collect(out_root: Path) -> tuple[list, list]:
     for cmp_json in sorted(out_root.rglob("comparison.json")):
         with open(cmp_json) as fh:
             data = json.load(fh)
-        if data.get("sdg"):
-            sdg_all.append(data["sdg"] | {"_subdir": data["subdir"],
+        if data.get("snd"):
+            sdg_all.append(data["snd"] | {"_subdir": data["subdir"],
                                            "_n_inj": data["n_injections"]})
         if data.get("heimdall"):
             heim_all.append(data["heimdall"] | {"_subdir": data["subdir"],
@@ -121,9 +121,9 @@ def _completeness_2d(tps: list, missed: list,
 
 def _plot_global(sdg_records: list, heim_records: list, out_png: Path) -> None:
     fig, axes = plt.subplots(3, 3, figsize=(16, 13))
-    fig.suptitle("SDG vs Heimdall — global comparison", fontsize=13)
+    fig.suptitle("SND vs Heimdall — global comparison", fontsize=13)
 
-    pipelines = [("sdg", sdg_records), ("heimdall", heim_records)]
+    pipelines = [("snd", sdg_records), ("heimdall", heim_records)]
 
     # ---- (0,0) Completeness vs injected SNR ----
     ax = axes[0, 0]
@@ -267,8 +267,8 @@ def _plot_global(sdg_records: list, heim_records: list, out_png: Path) -> None:
     all_tps_h  = _pool_tps(heim_records)
     all_missed_h = _pool_missed(heim_records)
 
-    # Show SDG on upper triangle and Heimdall on lower (or just pick the
-    # more informative one — use SDG; mark title accordingly)
+    # Show SND on upper triangle and Heimdall on lower (or just pick the
+    # more informative one — use SND; mark title accordingly)
     if sdg_records:
         comp2d = _completeness_2d(all_tps, all_missed, dm_bins_2d, snr_bins_2d)
         im = ax.imshow(
@@ -285,7 +285,7 @@ def _plot_global(sdg_records: list, heim_records: list, out_png: Path) -> None:
                            fontsize=7)
     ax.set_xlabel("DM bin centre (pc/cm³)")
     ax.set_ylabel("Injected S/N bin centre")
-    ax.set_title("SDG 2D completeness (DM × SNR)")
+    ax.set_title("SND 2D completeness (DM × SNR)")
     ax.grid(False)
 
     # ---- (2,2) Detected pulse-width distribution (TPs, by pipeline) ----
@@ -318,9 +318,9 @@ def _plot_global(sdg_records: list, heim_records: list, out_png: Path) -> None:
 def _plot_distributions(sdg_records: list, heim_records: list, out_png: Path) -> None:
     """Comprehensive 3×3 figure showing detection distributions and 2D joint plots."""
     fig, axes = plt.subplots(3, 3, figsize=(16, 13))
-    fig.suptitle("SDG vs Heimdall — detection distributions", fontsize=13)
+    fig.suptitle("SND vs Heimdall — detection distributions", fontsize=13)
 
-    pipelines = [("sdg", sdg_records), ("heimdall", heim_records)]
+    pipelines = [("snd", sdg_records), ("heimdall", heim_records)]
 
     def _get(lst, key, default=0):
         return [item.get(key, default) for item in lst]
@@ -651,7 +651,7 @@ def main() -> None:
               file=sys.stderr)
         sys.exit(1)
 
-    print(f"Loaded {len(sdg_records)} SDG record(s), {len(heim_records)} Heimdall record(s)")
+    print(f"Loaded {len(sdg_records)} SND record(s), {len(heim_records)} Heimdall record(s)")
 
     out_json     = Path(args.out_json)     if args.out_json     else out_root / "global_comparison.json"
     out_png      = Path(args.out_png)      if args.out_png      else out_root / "global_comparison.png"
@@ -660,12 +660,12 @@ def main() -> None:
     sdg_metrics  = _aggregate_metrics(sdg_records)
     heim_metrics = _aggregate_metrics(heim_records)
 
-    summary = {"sdg": sdg_metrics, "heimdall": heim_metrics}
+    summary = {"snd": sdg_metrics, "heimdall": heim_metrics}
     with open(out_json, "w") as fh:
         json.dump(summary, fh, indent=2)
     print(f"Metrics saved to {out_json}")
 
-    for pipe, m in [("SDG", sdg_metrics), ("Heimdall", heim_metrics)]:
+    for pipe, m in [("SND", sdg_metrics), ("Heimdall", heim_metrics)]:
         if not m:
             continue
         w_med = m["tp_pulse_width_samples"]["median"]

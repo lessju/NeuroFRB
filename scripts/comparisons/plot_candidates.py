@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Plot FRB candidate .cand files from your SDG pipeline.
+Plot FRB candidate .cand files from your SND pipeline.
 """
 import argparse
 import matplotlib.pyplot as plt

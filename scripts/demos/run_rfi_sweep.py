@@ -2,10 +2,10 @@
 across a range of synthetic RFI severities.
 
 Generates synthetic filterbanks with controllable RFI levels (narrowband
-persistent, broadband bursts, channel-edge artefacts) and measures how SDG
+persistent, broadband bursts, channel-edge artefacts) and measures how SND
 detection holds up.
 
-This is the SDG-internal measurement. The Heimdall comparison version uses
+This is the SND-internal measurement. The Heimdall comparison version uses
 the Camilleri & Magro et al. dataset directly via the streaming pipeline.
 
 Usage:
@@ -21,7 +21,7 @@ import matplotlib.pyplot as plt
 
 from neurofrb import (
     Instrument, make_filterbank, inject_frb, delta_encode, integer_delta_dm_grid,
-    SDGPlan, run_sdg,
+    SNDPlan, run_snd,
     boxcar_matched_filter_dm_scaled, measure_noise_sigma,
 )
 
@@ -85,9 +85,9 @@ def main():
     instr = Instrument(n_chan=args.n_chan, t_total_ms=args.t_total_ms)
     dm_grid = integer_delta_dm_grid(max_dm=args.max_dm, instrument=instr)
 
-    print("Building SDG plan...")
+    print("Building SND plan...")
     t0 = time.time()
-    plan = SDGPlan(instr, dm_grid)
+    plan = SNDPlan(instr, dm_grid)
     print(f"  {plan.total_neurons()} neurons ({time.time()-t0:.1f}s)")
 
     target_dm_idx = int(np.argmin(np.abs(dm_grid - args.injected_dm)))
@@ -106,8 +106,8 @@ def main():
             spec_n = make_filterbank(instr, include_frb=False, seed=80000 + r)
             spec_n = add_synthetic_rfi(spec_n.copy(), instr, sev, seed=70000 + r)
 
-            plane_s = run_sdg(delta_encode(spec_s), plan)
-            plane_n = run_sdg(delta_encode(spec_n), plan)
+            plane_s = run_snd(delta_encode(spec_s), plan)
+            plane_n = run_snd(delta_encode(spec_n), plan)
             sigma = measure_noise_sigma(plane_n)
 
             mf_s = boxcar_matched_filter_dm_scaled(
@@ -169,7 +169,7 @@ def main():
     axes[0].plot(sev_arr, completeness, "go-", markersize=8)
     axes[0].set_xlabel("RFI severity")
     axes[0].set_ylabel("Detection completeness")
-    axes[0].set_title(f"SDG completeness vs RFI (S/N={args.snr})")
+    axes[0].set_title(f"SND completeness vs RFI (S/N={args.snr})")
     axes[0].set_ylim(-0.05, 1.05)
     axes[0].grid(alpha=0.3)
     axes[1].errorbar(sev_arr, fp_means, yerr=fp_stds, marker="o",

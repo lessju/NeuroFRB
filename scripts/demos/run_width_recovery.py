@@ -19,7 +19,7 @@ import matplotlib.pyplot as plt
 
 from neurofrb import (
     Instrument, make_filterbank, delta_encode, integer_delta_dm_grid,
-    SDGPlan, run_sdg, boxcar_matched_filter, measure_noise_sigma,
+    SNDPlan, run_snd, boxcar_matched_filter, measure_noise_sigma,
 )
 
 
@@ -79,13 +79,13 @@ def main():
     instr = Instrument(n_chan=args.n_chan, t_total_ms=args.t_total_ms)
     dm_grid = integer_delta_dm_grid(max_dm=args.max_dm, instrument=instr)
 
-    print("Building SDG plan...")
+    print("Building SND plan...")
     t0 = time.time()
-    plan = SDGPlan(instr, dm_grid)
+    plan = SNDPlan(instr, dm_grid)
     print(f"  {plan.total_neurons()} neurons ({time.time()-t0:.1f}s)")
 
     spec_n = make_filterbank(instr, include_frb=False, seed=11)
-    plane_n = run_sdg(delta_encode(spec_n), plan)
+    plane_n = run_snd(delta_encode(spec_n), plan)
     sigma = measure_noise_sigma(plane_n)
 
     boxcar_widths = (1, 2, 4, 8, 16, 32, 64)
@@ -97,7 +97,7 @@ def main():
                 instr, include_frb=True, dm_true=args.injected_dm, snr=args.snr,
                 t0_ms=200.0, width_ms=w_ms, seed=50000 + r,
             )
-            plane = run_sdg(delta_encode(spec_s), plan)
+            plane = run_snd(delta_encode(spec_s), plan)
             best_w, best_snr, all_snrs = find_best_width(
                 plane, dm_grid, args.injected_dm, 200.0, instr.dt_ms,
                 boxcar_widths, sigma,

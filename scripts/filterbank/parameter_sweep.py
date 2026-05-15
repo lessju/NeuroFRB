@@ -6,10 +6,10 @@ Tree modes (outer loop):
   C. Float   (all zero): full float32 outputs (sensitivity ceiling)
 
 Outer loop: (encoder_threshold, leaf_threshold, internal_threshold, graded_cap)
-  → encode spikes and run SDG once per combo per chunk; cache the output plane.
+  → encode spikes and run SND once per combo per chunk; cache the output plane.
 
 Inner loop: (detection_threshold, binary_noise_floor)
-  → re-run only matched filter + CCL on cached planes; much cheaper than SDG.
+  → re-run only matched filter + CCL on cached planes; much cheaper than SND.
   For graded and float modes binary_noise_floor is always 0.0 (not swept).
 
 Output:
@@ -23,7 +23,7 @@ Usage:
         --output-prefix results/sweep/nc_sweep
 
 Hardware parameters (cluster-size, branching-factor, etc.) mirror the notebook
-defaults. The SDG tree is built once; only encoding/threshold parameters change.
+defaults. The SND tree is built once; only encoding/threshold parameters change.
 """
 
 import argparse
@@ -63,9 +63,9 @@ from _analysis_utils import (
 )
 
 try:
-    from neurofrb.cython.sdg import run_sdg
+    from neurofrb.cython.snd import run_snd
 except ImportError:
-    from neurofrb.sdg import run_sdg  # type: ignore
+    from neurofrb.snd import run_snd  # type: ignore
 
 
 # ---------------------------------------------------------------------------
@@ -137,10 +137,10 @@ def _fmt_bytes(b: int) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Per-chunk SDG plane computation
+# Per-chunk SND plane computation
 # ---------------------------------------------------------------------------
 
-def _compute_sdg_planes(
+def _compute_snd_planes(
     spec_raw: np.ndarray,
     orchestrator: MultiRateOrchestrator,
     encoder_threshold: float,
@@ -151,10 +151,10 @@ def _compute_sdg_planes(
     native_overlap: int,
     power_tracker: PowerTracker,
 ) -> list:
-    """Encode + run SDG on all bands; return list of (plane, band, valid_lo_s, n_t_s).
+    """Encode + run SND on all bands; return list of (plane, band, valid_lo_s, n_t_s).
 
-    power_tracker accumulates per-stage fire statistics (encoder + SDG levels).
-    Returns raw SDG output planes so that matched filter and detection can be
+    power_tracker accumulates per-stage fire statistics (encoder + SND levels).
+    Returns raw SND output planes so that matched filter and detection can be
     swept independently over (detection_threshold, noise_floor) combinations.
     """
     results = []
@@ -172,13 +172,13 @@ def _compute_sdg_planes(
                 band.instrument_native.dt_ms * S,
             )
 
-        plane = run_sdg(
-            spikes, band.sdg_plan,
+        plane = run_snd(
+            spikes, band.snd_plan,
             leaf_threshold=leaf_threshold,
             internal_threshold=internal_threshold,
             graded_cap=graded_cap,
             power_tracker=power_tracker,
-            stage_prefix=f"SDG (S={S})",
+            stage_prefix=f"SND (S={S})",
         )
         del spikes
 
@@ -203,9 +203,9 @@ def _detect_on_planes(
     noise_floor: float,
     chunk_sample_offset: int,
 ) -> list:
-    """Run matched filter + CCL detection on cached SDG planes.
+    """Run matched filter + CCL detection on cached SND planes.
 
-    plane_data: list of (plane, band, valid_lo_s, n_t_s) from _compute_sdg_planes.
+    plane_data: list of (plane, band, valid_lo_s, n_t_s) from _compute_snd_planes.
     Returns candidates with times in native sample units.
     """
     all_candidates = []
@@ -306,8 +306,8 @@ CSV_FIELDS = [
     "fp_per_injection",
     # resource (from orchestrator resource_summary, computed once)
     "total_encoder_neurons",
-    "total_sdg_neurons",
-    "total_sdg_synapses",
+    "total_snd_neurons",
+    "total_snd_synapses",
     "history_buffer_mb",
     "total_memory_mb",
     # power (dynamic lower bound from PowerModel)
@@ -318,10 +318,10 @@ CSV_FIELDS = [
     "grand_total_mw",
     # fire rates (per outer combo; mean across chunks)
     "encoder_fire_rate",
-    "sdg_l0_fire_rate_mean",
-    "sdg_root_fire_rate",
+    "snd_l0_fire_rate_mean",
+    "snd_root_fire_rate",
     # timing
-    "sdg_wall_time_s",    # wall time for all SDG chunks in this outer combo
+    "snd_wall_time_s",    # wall time for all SND chunks in this outer combo
     "total_wall_time_s",  # wall time for MF+detection inner sweep too
 ]
 
@@ -536,7 +536,7 @@ def main():
         # Accumulate all candidates per (det_thr, noise_floor) across all chunks
         inner_candidates: dict[tuple, list] = defaultdict(list)
 
-        t_sdg_start = time.time()
+        t_snd_start = time.time()
         chunk_idx = 0
 
         for sample_start, spec in SigprocReader(args.input_fil).iter_chunks(
@@ -555,8 +555,8 @@ def main():
                 zero_dm_threshold_sigma=args.zero_dm_threshold,
             )
 
-            # Compute SDG planes for all bands
-            plane_data = _compute_sdg_planes(
+            # Compute SND planes for all bands
+            plane_data = _compute_snd_planes(
                 spec, orchestrator,
                 enc_thr, leaf_thr, int_thr, graded_cap,
                 chunk_idx, native_overlap,
@@ -577,7 +577,7 @@ def main():
                 )
                 inner_candidates[combo_key].extend(cands)
 
-            # Free SDG planes
+            # Free SND planes
             del plane_data
 
             if args.verbose:
@@ -585,7 +585,7 @@ def main():
                 print(f"    chunk {chunk_idx:>3d}  t={t_s:.1f}s")
             chunk_idx += 1
 
-        t_sdg_wall = time.time() - t_sdg_start
+        t_snd_wall = time.time() - t_snd_start
 
         # ------------------------------------------------------------------
         # Post-pipeline veto and matching for each inner combo
@@ -600,18 +600,18 @@ def main():
         ]) if any("Encoder" in k for k in fire_rates) else 0.0
 
         l0_rates = [v["fire_rate"] for k, v in fire_rates.items()
-                    if "SDG" in k and "L0" in k]
-        sdg_l0_rate = float(np.mean(l0_rates)) if l0_rates else 0.0
+                    if "SND" in k and "L0" in k]
+        snd_l0_rate = float(np.mean(l0_rates)) if l0_rates else 0.0
 
-        # Root fire rate: last SDG level across bands
+        # Root fire rate: last SND level across bands
         root_rates = []
         for band in orchestrator.bands:
             S = band.scrunch_factor
-            last_level = band.sdg_plan.n_levels - 1
-            key = f"SDG (S={S}) L{last_level}"
+            last_level = band.snd_plan.n_levels - 1
+            key = f"SND (S={S}) L{last_level}"
             if key in fire_rates:
                 root_rates.append(fire_rates[key]["fire_rate"])
-        sdg_root_rate = float(np.mean(root_rates)) if root_rates else 0.0
+        snd_root_rate = float(np.mean(root_rates)) if root_rates else 0.0
 
         # Compute power from PowerTracker
         stage_dyn = stage_leak = stage_sram = 0.0
@@ -630,7 +630,7 @@ def main():
         )
         grand_total_mw = stage_dyn + stage_leak + stage_sram + hist_mw
 
-        t_total_wall = t_sdg_wall + (time.time() - t_inner_start)
+        t_total_wall = t_snd_wall + (time.time() - t_inner_start)
 
         for (det_thr, noise_floor), candidates in inner_candidates.items():
             outer_inner_key = f"{outer_key_prefix}_det{det_thr}_floor{noise_floor}"
@@ -673,8 +673,8 @@ def main():
                 "completeness": f"{completeness:.4f}",
                 "fp_per_injection": f"{fp_per_inj:.4f}",
                 "total_encoder_neurons": rsrc["total_encoder_neurons"],
-                "total_sdg_neurons": rsrc["total_sdg_neurons"],
-                "total_sdg_synapses": rsrc["total_sdg_synapses"],
+                "total_snd_neurons": rsrc["total_snd_neurons"],
+                "total_snd_synapses": rsrc["total_snd_synapses"],
                 "history_buffer_mb": f"{rsrc['total_history_buffer_bytes'] / (1<<20):.3f}",
                 "total_memory_mb": f"{rsrc['total_memory_bytes'] / (1<<20):.3f}",
                 "dynamic_total_mw": f"{stage_dyn:.5f}",
@@ -683,9 +683,9 @@ def main():
                 "history_total_mw": f"{hist_mw:.5f}",
                 "grand_total_mw": f"{grand_total_mw:.5f}",
                 "encoder_fire_rate": f"{enc_rate:.6f}",
-                "sdg_l0_fire_rate_mean": f"{sdg_l0_rate:.6f}",
-                "sdg_root_fire_rate": f"{sdg_root_rate:.8f}",
-                "sdg_wall_time_s": f"{t_sdg_wall:.2f}",
+                "snd_l0_fire_rate_mean": f"{snd_l0_rate:.6f}",
+                "snd_root_fire_rate": f"{snd_root_rate:.8f}",
+                "snd_wall_time_s": f"{t_snd_wall:.2f}",
                 "total_wall_time_s": f"{t_total_wall:.2f}",
             }
             csv_writer.writerow(row)
@@ -722,8 +722,8 @@ def main():
                 },
                 "resource": {
                     "total_encoder_neurons": rsrc["total_encoder_neurons"],
-                    "total_sdg_neurons": rsrc["total_sdg_neurons"],
-                    "total_sdg_synapses": rsrc["total_sdg_synapses"],
+                    "total_snd_neurons": rsrc["total_snd_neurons"],
+                    "total_snd_synapses": rsrc["total_snd_synapses"],
                     "history_buffer_bytes": rsrc["total_history_buffer_bytes"],
                     "total_memory_bytes": rsrc["total_memory_bytes"],
                     "n_bands": rsrc["n_bands"],
@@ -731,7 +731,7 @@ def main():
                 },
                 "timing": {
                     "n_chunks": chunk_idx,
-                    "sdg_wall_time_s": t_sdg_wall,
+                    "snd_wall_time_s": t_snd_wall,
                     "total_wall_time_s": t_total_wall,
                 },
             }
@@ -747,8 +747,8 @@ def main():
         )
         n_cand_sample = len(sample_inner)
         print(f"    Done: {chunk_idx} chunks, "
-              f"SDG={t_sdg_wall:.1f}s, "
-              f"enc_rate={enc_rate:.3f}, root_rate={sdg_root_rate:.5f}, "
+              f"SND={t_snd_wall:.1f}s, "
+              f"enc_rate={enc_rate:.3f}, root_rate={snd_root_rate:.5f}, "
               f"~{n_cand_sample} cands @ det={DETECTION_THRESHOLDS[2]}/floor={sample_floor}")
 
     csv_fh.close()

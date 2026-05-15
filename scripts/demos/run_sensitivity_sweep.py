@@ -1,4 +1,4 @@
-"""Sensitivity sweep: compare Taylor, FDMT (cumsum and no_smear), and SDG
+"""Sensitivity sweep: compare Taylor, FDMT (cumsum and no_smear), and SND
 across a range of injected S/N values with multiple noise realisations.
 
 Each (method, S/N, realisation) combination runs in its own subprocess so
@@ -34,7 +34,7 @@ DEFAULT_N_CHAN = 1024
 DEFAULT_T_TOTAL_MS = 600.0
 DEFAULT_MAX_DM = 300.0
 
-METHODS = ["taylor", "fdmt_cumsum", "fdmt_no_smear", "sdg"]
+METHODS = ["taylor", "fdmt_cumsum", "fdmt_no_smear", "snd"]
 
 
 def call_runner(method, snr, seed_signal, seed_noise, n_chan, t_total_ms, max_dm,
@@ -149,8 +149,8 @@ def main():
     fig, ax = plt.subplots(1, 1, figsize=(10, 6))
     snrs = np.array(args.snr_values)
     colors = {"taylor": "tab:blue", "fdmt_cumsum": "tab:red",
-              "fdmt_no_smear": "tab:orange", "sdg": "tab:green"}
-    markers = {"taylor": "o", "fdmt_cumsum": "v", "fdmt_no_smear": "s", "sdg": "^"}
+              "fdmt_no_smear": "tab:orange", "snd": "tab:green"}
+    markers = {"taylor": "o", "fdmt_cumsum": "v", "fdmt_no_smear": "s", "snd": "^"}
     for m in METHODS:
         means = []
         stds = []

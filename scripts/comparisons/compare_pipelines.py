@@ -1,7 +1,7 @@
-"""Per-file SDG vs Heimdall comparison over a batch_run_pipeline output directory.
+"""Per-file SND vs Heimdall comparison over a batch_run_pipeline output directory.
 
 For each per-file subdirectory produced by batch_run_pipeline, locates:
-  sdg_candidates.cand       — SDG pipeline output
+  snd_candidates.cand       — SND pipeline output
   *_all_candidates*         — Heimdall candidate CSV (symlinked by batch script)
   *_inj_params.csv          — injection truth CSV
 
@@ -36,7 +36,7 @@ from _analysis_utils import (
 )
 from neurofrb import read_candidates_cand_format
 
-_COLORS = {"sdg": "tab:green", "heimdall": "tab:red"}
+_COLORS = {"snd": "tab:green", "heimdall": "tab:red"}
 
 
 # ---------------------------------------------------------------------------
@@ -101,7 +101,7 @@ def _plot_comparison(subdir: Path, injections: list, sdg_res: dict,
     dm_min, dm_max = min(inj_dms), max(inj_dms)
     ax.plot([dm_min, dm_max], [dm_min, dm_max], "k--", alpha=0.4, lw=1)
     for label, res, col in [("Heimdall", heim_res, _COLORS["heimdall"]),
-                            ("SDG", sdg_res, _COLORS["sdg"])]:
+                            ("SND", sdg_res, _COLORS["snd"])]:
         if res is None:
             continue
         if res["true_positives"]:
@@ -127,7 +127,7 @@ def _plot_comparison(subdir: Path, injections: list, sdg_res: dict,
         zorder=5, label="Injections", alpha=0.9,
     )
     for label, res, col in [("Heimdall", heim_res, _COLORS["heimdall"]),
-                            ("SDG", sdg_res, _COLORS["sdg"])]:
+                            ("SND", sdg_res, _COLORS["snd"])]:
         if res is None:
             continue
         # TPs: filled
@@ -156,7 +156,7 @@ def _plot_comparison(subdir: Path, injections: list, sdg_res: dict,
     # --- Panel 3: Detection matrix (injection × pipeline) ---
     ax = axes[1, 0]
     sorted_injs = sorted(injections, key=lambda x: x.snr)
-    pipelines = [("SDG", sdg_res), ("Heimdall", heim_res)]
+    pipelines = [("SND", sdg_res), ("Heimdall", heim_res)]
     pipelines = [(lbl, r) for lbl, r in pipelines if r is not None]
     matrix = np.zeros((len(sorted_injs), len(pipelines)))
     for pi, (_, res) in enumerate(pipelines):
@@ -176,7 +176,7 @@ def _plot_comparison(subdir: Path, injections: list, sdg_res: dict,
     # --- Panel 4: FP SNR histogram ---
     ax = axes[1, 1]
     for label, res, col in [("Heimdall", heim_res, _COLORS["heimdall"]),
-                            ("SDG", sdg_res, _COLORS["sdg"])]:
+                            ("SND", sdg_res, _COLORS["snd"])]:
         if res is None:
             continue
         fp_snrs = [c["snr"] for c in res["false_positives"]]
@@ -200,12 +200,12 @@ def process_subdir(subdir: Path, dm_tol_pct: float, time_tol_ms: float,
     if out_json.exists() and not force:
         return False  # already done
 
-    sdg_path = subdir / "sdg_candidates.cand"
+    sdg_path = subdir / "snd_candidates.cand"
     inj_path = _find_file(subdir, "*_inj_params.csv")
     heim_path = _find_file(subdir, "*_all_candidates*")
 
     if not sdg_path.exists():
-        print(f"  skip {subdir.name}: sdg_candidates.cand missing")
+        print(f"  skip {subdir.name}: snd_candidates.cand missing")
         return False
     if inj_path is None:
         print(f"  skip {subdir.name}: *_inj_params.csv missing")
@@ -231,7 +231,7 @@ def process_subdir(subdir: Path, dm_tol_pct: float, time_tol_ms: float,
         "n_injections": len(injections),
         "dm_tol_pct": dm_tol_pct,
         "time_tol_ms": time_tol_ms,
-        "sdg": sdg_ser,
+        "snd": sdg_ser,
         "heimdall": heim_ser,
     }
 
@@ -245,7 +245,7 @@ def process_subdir(subdir: Path, dm_tol_pct: float, time_tol_ms: float,
     fp_h = heim_ser["fp_count"] if heim_ser else "—"
     print(
         f"  {subdir.name}: "
-        f"SDG {tp_sdg}/{len(injections)} TP, {sdg_ser['fp_count']} FP  |  "
+        f"SND {tp_sdg}/{len(injections)} TP, {sdg_ser['fp_count']} FP  |  "
         f"Heimdall {tp_h}/{len(injections)} TP, {fp_h} FP"
     )
     return True

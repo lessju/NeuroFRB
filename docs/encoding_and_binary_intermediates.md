@@ -1,6 +1,6 @@
 # Encoding Modes and Binary Intermediate Activations
 
-This document analyses the encoding choices available in NeuroFRB and the behaviour of binary intermediate activations at SDG tree nodes — a potential power-saving mechanism for neuromorphic deployment. It accompanies the power-sensitivity trade-off analysis in the paper.
+This document analyses the encoding choices available in NeuroFRB and the behaviour of binary intermediate activations at SND tree nodes — a potential power-saving mechanism for neuromorphic deployment. It accompanies the power-sensitivity trade-off analysis in the paper.
 
 ---
 
@@ -8,7 +8,7 @@ This document analyses the encoding choices available in NeuroFRB and the behavi
 
 ### 1.1 Role of the Encoder
 
-The encoding layer converts the z-score-normalised filterbank array $z_c(t)$ into a spike raster $x_c(t)$ before entering the SDG tree. Four modes are implemented:
+The encoding layer converts the z-score-normalised filterbank array $z_c(t)$ into a spike raster $x_c(t)$ before entering the SND tree. Four modes are implemented:
 
 | Mode | Output | Leaf synapses/channel | Cost model |
 |---|---|---|---|
@@ -45,7 +45,7 @@ The channel fire rate is the single most important parameter governing the behav
 
 For a pulse with total (post-dedispersion) SNR $\rho$ and $N_\mathrm{chan}$ channels, the per-channel z-score contribution is approximately $\rho / \sqrt{N_\mathrm{chan}}$. For $\rho = 8$, $N_\mathrm{chan} = 1024$: per-channel contribution $\approx 0.25\sigma$. At any practical threshold $\theta$, the channel does not fire from the pulse alone; it fires only when noise fluctuation happens to exceed $\theta - 0.25\sigma$ above its usual level. This sets a fundamental sensitivity floor for delta encoding that is absent in float encoding.
 
-The SDG tree partially recovers this loss by coherently summing contributions from all channels at the correct DM trial. The effective SNR gain from combining $N_\mathrm{chan}$ binary channels is $\sqrt{N_\mathrm{chan}}$.
+The SND tree partially recovers this loss by coherently summing contributions from all channels at the correct DM trial. The effective SNR gain from combining $N_\mathrm{chan}$ binary channels is $\sqrt{N_\mathrm{chan}}$.
 
 ### 1.4 Non-Gaussian Noise in Real Filterbank Data
 
@@ -61,7 +61,7 @@ Averaging $N_\mathrm{avg}$ samples reduces the variance to $\mu^2 / N_\mathrm{av
 
 1. *Threshold over-correction.* $\theta_\mathrm{eff} = \theta \cdot (\sigma_c^\mathrm{true} / \sigma_c^\mathrm{inflated}) < \theta$. A nominal threshold of $1.5\sigma$ might act as $1.95\sigma$ of the true noise, cutting $p_\mathrm{chan}$ from 6.7% to 2.5%. This errs conservatively (fewer spikes) but degrades FRB sensitivity.
 
-2. *Spurious spikes from the tail.* Impulsive RFI events (ADC glitches, strong transients) simultaneously elevate many channels. Channel-flagging catches persistently bad channels but can miss short-duration bursts that do not dominate the full-chunk variance. After z-scoring with inflated $\sigma_c$, these samples produce large $z$ values across many DM trials in the SDG plane, generating the dense "swarms" of false positives visible in the S=2 and S=4 MF planes.
+2. *Spurious spikes from the tail.* Impulsive RFI events (ADC glitches, strong transients) simultaneously elevate many channels. Channel-flagging catches persistently bad channels but can miss short-duration bursts that do not dominate the full-chunk variance. After z-scoring with inflated $\sigma_c$, these samples produce large $z$ values across many DM trials in the SND plane, generating the dense "swarms" of false positives visible in the S=2 and S=4 MF planes.
 
 **Implemented fix: two-pass sigma-clipping.** The `_robust_z_score` function in [encoders.py](../neurofrb/encoders.py) applies a single iteration of 5σ clipping before computing the noise estimate:
 
@@ -80,7 +80,7 @@ The clipped series excludes the heavy right tail from the variance estimate, mak
 
 ## 2. Intermediate Activation Modes
 
-Three mutually exclusive tree modes control how each SDG node combines its $B$ child inputs. The choice affects history-buffer bit-width, DM-time plane statistics, and the matched-filter SNR.
+Three mutually exclusive tree modes control how each SND node combines its $B$ child inputs. The choice affects history-buffer bit-width, DM-time plane statistics, and the matched-filter SNR.
 
 | Mode | Parameters | Node output | Bits/history entry | Root normalisation |
 |---|---|---|---|---|
@@ -90,13 +90,13 @@ Three mutually exclusive tree modes control how each SDG node combines its $B$ c
 
 ### 2.1 Mode C — Float Accumulation (Default, `graded_cap = 0`)
 
-Each SDG tree node outputs the full accumulated **float32** sum of its $B$ child inputs. Leaf nodes output a float in $[0, C]$; internal nodes output a float in $[0, B_\mathrm{eff} \times \text{max-child-value}]$ (recursively). The root output is divided by $\sqrt{N_\mathrm{chan}}$ before the matched filter, placing all DM rows on a common SNR scale.
+Each SND tree node outputs the full accumulated **float32** sum of its $B$ child inputs. Leaf nodes output a float in $[0, C]$; internal nodes output a float in $[0, B_\mathrm{eff} \times \text{max-child-value}]$ (recursively). The root output is divided by $\sqrt{N_\mathrm{chan}}$ before the matched filter, placing all DM rows on a common SNR scale.
 
 This is the default and most sensitive mode. The matched filter's MAD-based normalisation correctly handles the quasi-Gaussian statistics of the float DM-time plane. History buffers require 32 bits per entry — the dominant memory cost at high DM.
 
 ### 2.2 Mode B — Graded with Cap (`graded_cap = N`)
 
-Each SDG tree node accumulates an **integer** sum of its $B$ child inputs and clips the result to $[0, N]$:
+Each SND tree node accumulates an **integer** sum of its $B$ child inputs and clips the result to $[0, N]$:
 
 $$y_n(t) = \min\!\left(\sum_{i=0}^{B-1} y_{k_i}(t + \tau_i),\; N\right)$$
 
@@ -402,7 +402,7 @@ This is already exposed via the `leaf_threshold` parameter and costs nothing add
 
 ### 5.4 Limitations of Explicit Activity Gating
 
-An intuitive approach is a two-tier gate: a cheap always-on detector that enables the SDG tree only when it fires. The `sdg_gated.py` module explores this pattern. However, it faces two structural problems that limit its applicability to the FRB search problem.
+An intuitive approach is a two-tier gate: a cheap always-on detector that enables the SND tree only when it fires. The `snd_gated.py` module explores this pattern. However, it faces two structural problems that limit its applicability to the FRB search problem.
 
 **Problem 1: DM blindness.** A zero-DM broadband gate computes $\sum_c z_c(t)$ without dedispersion. A dispersed FRB at high DM has its signal smeared across $\Delta t_\mathrm{sweep} \sim 714$ ms at DM=365 pc/cm³ — the per-sample broadband signal is diluted by a factor of $\sqrt{W_\mathrm{sweep}}$ relative to the pulse peak SNR. For a Heimdall-SNR=9 FRB at DM=365, the per-sample broadband contribution is $\rho / \sqrt{W_\mathrm{sweep}} \approx 9 / \sqrt{5174} \approx 0.13\sigma$ — far below any useful gate threshold. A gate at zero DM is effectively only sensitive to low-DM, bright FRBs, which is a small subset of the search space.
 

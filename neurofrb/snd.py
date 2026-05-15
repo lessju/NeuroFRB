@@ -1,4 +1,4 @@
-"""Sparse Delay-line Graph (SDG) dedispersion.
+"""Sparse Delay-line Graph (SND) dedispersion.
 
 A spike-based dedispersion algorithm designed from the ground up for
 neuromorphic hardware, drawing structural lessons from Taylor and FDMT but
@@ -24,9 +24,9 @@ Key design choices and why they're here:
     practice and yields fewer total DM trials at high DM where they would
     otherwise blow up.
 
-  - Activity gating (separate module): the core SDG is graded throughout. A
-    higher-level orchestrator (sdg_gated.py) can run a coarse-DM SDG always
-    and activate fine-DM SDGs only when the coarse one detects activity.
+  - Activity gating (separate module): the core SND is graded throughout. A
+    higher-level orchestrator (snd_gated.py) can run a coarse-DM SND always
+    and activate fine-DM SNDs only when the coarse one detects activity.
 
 The algorithm is correct in graded mode by construction: it is a tree of
 delay-and-add operations on the input, with no smearing or thresholding to
@@ -108,7 +108,7 @@ def make_cluster_partition(
 
 
 @dataclass
-class SDGPlan:
+class SNDPlan:
     """Pre-computed structure for Sparse Delay-line Graph dedispersion.
 
     Parameters
@@ -373,10 +373,44 @@ class SDGPlan:
         """Total synapse count (leaf + internal)."""
         return self.leaf_synapses() + self.internal_synapses()
 
-    def report_plan(self, verbose: bool = False) -> dict:
+    def max_delay_samples(self) -> int:
+        """Maximum integer delay value stored anywhere in the plan.
+
+        This is the largest ring-buffer offset that any synapse will ever read.
+        It determines the minimum number of bits required to store a delay index,
+        and therefore the tight lower bound on the synapse delay-field width.
+
+        Returns the max across both leaf patterns_arr (level 0) and the per-DM
+        child_shifts in all combine_table entries (levels 1+).
+        """
+        max_d = 0
+        for L, level in enumerate(self.levels):
+            for node in level:
+                if L == 0:
+                    arr = node["patterns_arr"]
+                    if arr.size > 0:
+                        max_d = max(max_d, int(arr.max()))
+                else:
+                    ct = node.get("combine_table")
+                    if ct:
+                        for _, (_, shifts, _) in ct.items():
+                            if len(shifts) > 0:
+                                max_d = max(max_d, int(max(shifts)))
+        return max_d
+
+    def report_plan(self, verbose: bool = False, bytes_per_neuron: float = 16,
+                    bytes_per_synapse: float = 8) -> dict:
         """Return a dict with per-level statistics, fan-in/out, and memory estimate.
 
         If verbose=True, prints the report to stdout.
+
+        Parameters
+        ----------
+        bytes_per_neuron : per-neuron state overhead in bytes.  Default 16 is the
+            SpiNNaker 2 / Loihi 2 framework upper bound for a generic LIF neuron.
+            For SND neurons (hard-reset, no leaky integration) use
+            ``snd_neuron_state_bytes()`` from multirate.py to get the tight bound:
+            binary → 1 B, graded → 2 B, float → 8 B.
 
         Returns dict with keys:
             'levels': list of per-level dicts with keys
@@ -385,11 +419,8 @@ class SDGPlan:
                 downstream level if any).
             'total_neurons', 'total_synapses'
             'max_fanin_overall', 'max_fanout_overall'
-            'memory_bytes_estimate': rough per-neuron memory cost summed
-                over all neurons; per-neuron cost = state_bytes (4 for
-                graded-spike accumulator) + per_synapse_bytes * n_synapses.
-                Default per_synapse_bytes = 8 (4 for source-cid pointer
-                or routing key + 4 for delay value).
+            'memory_bytes_estimate': total neuron state + synapse routing bytes.
+                Synapse cost = 8 B each (4 B routing key + 4 B delay).
         """
         # First pass: compute per-neuron fan-in for every node
         per_level_stats = []
@@ -451,12 +482,6 @@ class SDGPlan:
         max_fanin_overall = max(s["max_fanin"] for s in per_level_stats)
         max_fanout_overall = max(s["max_fanout"] for s in per_level_stats)
 
-        # Memory estimate (rough). On SpiNNaker 2, each synapse uses ~4 bytes
-        # for routing key + ~4 bytes for delay. Each neuron uses ~16 bytes
-        # for state (membrane potential, threshold, refractory counter, etc.).
-        # On Loihi 2, similar order of magnitude.
-        bytes_per_synapse = 8
-        bytes_per_neuron = 16
         memory_bytes = total_neurons * bytes_per_neuron + total_synapses * bytes_per_synapse
 
         report = {
@@ -472,7 +497,7 @@ class SDGPlan:
         }
 
         if verbose:
-            print(f"\nSDG plan report")
+            print(f"\nSND plan report")
             print(f"  Channels:     {self.instrument.n_chan}")
             print(f"  DM grid:      {len(self.dm_grid)} trials")
             print(f"  Cluster size: {self.cluster_partition[0][1] - self.cluster_partition[0][0]} (level 0)")
@@ -490,7 +515,7 @@ class SDGPlan:
             print(f"  Max fan-in:       {max_fanin_overall:>10d}")
             print(f"  Max fan-out:      {max_fanout_overall:>10d}")
             print(f"  Memory estimate:  {memory_bytes / 1024 / 1024:>10.2f} MB "
-                    f"(at {bytes_per_neuron} B/neuron, {bytes_per_synapse} B/synapse)")
+                    f"(at {bytes_per_neuron:.2g} B/neuron, {bytes_per_synapse:.2g} B/synapse)")
             print()
             print(f"  SpiNNaker 2 chip:  152k neurons, 152M synapses, ~19 MB SRAM per chip")
             chips_needed = max(
@@ -504,7 +529,7 @@ class SDGPlan:
         return report
 
 
-def _run_cluster_layer(spike_padded: np.ndarray, plan: SDGPlan, n_t: int) -> list:
+def _run_cluster_layer(spike_padded: np.ndarray, plan: SNDPlan, n_t: int) -> list:
     """Compute the cluster-layer outputs.
 
     spike_padded is spike_input zero-padded on the right by cluster_max_shift
@@ -544,8 +569,8 @@ def _run_cluster_layer(spike_padded: np.ndarray, plan: SDGPlan, n_t: int) -> lis
     return cluster_outputs
 
 
-def run_sdg(spike_input: np.ndarray, plan: SDGPlan) -> np.ndarray:
-    """Run SDG dedispersion in graded mode.
+def run_snd(spike_input: np.ndarray, plan: SNDPlan) -> np.ndarray:
+    """Run SND dedispersion in graded mode.
 
     Returns (n_dm, n_samples) DM-time plane, normalised by sqrt(n_chan).
     Works for arbitrary branching factor at intermediate levels.

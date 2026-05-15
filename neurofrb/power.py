@@ -1,7 +1,7 @@
 """On-chip neuromorphic power consumption estimation.
 
-Tracks spike fire rates per processing stage (encoder, SDG leaf layer,
-SDG internal tree levels, matched filter) across a full filterbank run
+Tracks spike fire rates per processing stage (encoder, SND leaf layer,
+SND internal tree levels, matched filter) across a full filterbank run
 and estimates power from a configurable multi-component energy model.
 
 Dynamic (synaptic) power:
@@ -358,7 +358,7 @@ class PowerTracker:
             f"  {'GRAND TOTAL  (excl. ARM co-proc)':<{W+14}} {grand:>9.3f} mW  "
             f"({grand/1000:.4f} W)",
             f"  Note: dynamic power is a lower bound; fan-out correction ×B/2 applies "
-            f"to SDG internal-node spike routing (B = branching factor).",
+            f"to SND internal-node spike routing (B = branching factor).",
         ]
 
         if gpu_ref is not None:

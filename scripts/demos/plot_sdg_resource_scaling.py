@@ -1,8 +1,8 @@
-"""Plot SDG resource scaling over channel and DM-grid sizes.
+"""Plot SND resource scaling over channel and DM-grid sizes.
 
-This is a count-only version of SDGPlan.total_neurons/total_synapses for the
+This is a count-only version of SNDPlan.total_neurons/total_synapses for the
 balanced cluster_size=4 topology. It counts unique integer delay patterns per
-tree node, matching the current SDG resource model without materialising the
+tree node, matching the current SND resource model without materialising the
 runtime plan objects for every large configuration.
 """
 
@@ -30,8 +30,8 @@ def unique_rows_count(a: np.ndarray) -> int:
     return int(np.unique(row_view).size)
 
 
-def sdg_resource_counts(instr: Instrument, n_dms: int) -> tuple[int, int]:
-    """Return (neurons, synapses) for the current SDG counting model."""
+def snd_resource_counts(instr: Instrument, n_dms: int) -> tuple[int, int]:
+    """Return (neurons, synapses) for the current SND counting model."""
     if instr.n_chan % CLUSTER_SIZE != 0:
         raise ValueError("n_chan must be divisible by cluster size")
 
@@ -60,10 +60,10 @@ def sdg_resource_counts(instr: Instrument, n_dms: int) -> tuple[int, int]:
 
 
 def main() -> None:
-    out_dir = Path("results/sdg_scaling")
+    out_dir = Path("results/snd_scaling")
     out_dir.mkdir(parents=True, exist_ok=True)
-    csv_path = out_dir / "sdg_resource_scaling.csv"
-    png_path = out_dir / "sdg_resource_scaling.png"
+    csv_path = out_dir / "snd_resource_scaling.csv"
+    png_path = out_dir / "snd_resource_scaling.png"
 
     rows = []
     for n_chan in CHANNELS:
@@ -74,7 +74,7 @@ def main() -> None:
             dt_ms=0.064,
         )
         for n_dms in DMS:
-            neurons, synapses = sdg_resource_counts(instr, n_dms)
+            neurons, synapses = snd_resource_counts(instr, n_dms)
             rows.append(
                 {
                     "n_chan": n_chan,
@@ -103,8 +103,8 @@ def main() -> None:
         axes[1].plot(xs, ys_synapses, marker="o", linewidth=2, color=color, label=label)
 
     for ax, title, ylabel in [
-        (axes[0], "SDG Neuron Count", "neurons"),
-        (axes[1], "SDG Synapse Count", "synapses"),
+        (axes[0], "SND Neuron Count", "neurons"),
+        (axes[1], "SND Synapse Count", "synapses"),
     ]:
         ax.set_title(title)
         ax.set_xlabel("input channels")
@@ -117,7 +117,7 @@ def main() -> None:
 
     axes[1].legend(title="DM trials", loc="upper left", bbox_to_anchor=(1.02, 1.0))
     fig.suptitle(
-        "SDG resource scaling, cluster_size=4, uniform DM grid 0..2000, "
+        "SND resource scaling, cluster_size=4, uniform DM grid 0..2000, "
         "fcentre=1382 MHz, BW=400 MHz, dt=64 us"
     )
     fig.tight_layout()

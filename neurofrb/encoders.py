@@ -36,7 +36,7 @@ def _robust_z_score(spec: np.ndarray) -> np.ndarray:
 def float_encode(spec: np.ndarray) -> np.ndarray:
     """Per-channel z-score normalisation with no thresholding.
 
-    Preserves the full analogue signal as float32. The SDG tree then acts as a
+    Preserves the full analogue signal as float32. The SND tree then acts as a
     plain delay-and-add (Taylor-style), recovering the ~35% SNR that delta
     encoding loses. Use for sensitivity benchmarking or when neuromorphic
     hardware constraints do not apply.

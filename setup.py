@@ -4,8 +4,8 @@ import numpy as np
 
 extensions = [
     Extension(
-        "neurofrb.cython.sdg_kernels",
-        ["neurofrb/cython/sdg_kernels.pyx"],
+        "neurofrb.cython.snd_kernels",
+        ["neurofrb/cython/snd_kernels.pyx"],
         include_dirs=[np.get_include()],
         extra_compile_args=["-O3", "-ffast-math"],
     ),

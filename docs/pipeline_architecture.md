@@ -72,26 +72,26 @@ $$x_c(t) = \begin{cases} 1 & z_c(t) > \theta \\ 0 & \text{otherwise} \end{cases}
 
 The spike rate decreases monotonically with $\theta$: for Gaussian noise (approximately recovered by the robust normalisation), the fraction of samples exceeding $\theta$ is $\tfrac{1}{2}\mathrm{erfc}(\theta/\sqrt{2})$. At $\theta = 1.0\sigma$, approximately 16% of samples produce spikes.
 
-**Fundamental sensitivity limit of delta encoding.** The per-channel, per-sample contribution of an FRB to the z-score is approximately $\mathrm{SNR}_\mathrm{total} / \sqrt{N_\mathrm{chan}}$. For a total detection SNR of 8 and $N_\mathrm{chan} = 1024$, this is 0.25$\sigma$ — well below any practical $\theta$. Delta encoding produces no spikes from the pulse; the SDG tree has nothing to accumulate, and the detection fails. This is the primary sensitivity bottleneck for faint, high-DM FRBs where the per-channel signal amplitude is sub-threshold.
+**Fundamental sensitivity limit of delta encoding.** The per-channel, per-sample contribution of an FRB to the z-score is approximately $\mathrm{SNR}_\mathrm{total} / \sqrt{N_\mathrm{chan}}$. For a total detection SNR of 8 and $N_\mathrm{chan} = 1024$, this is 0.25$\sigma$ — well below any practical $\theta$. Delta encoding produces no spikes from the pulse; the SND tree has nothing to accumulate, and the detection fails. This is the primary sensitivity bottleneck for faint, high-DM FRBs where the per-channel signal amplitude is sub-threshold.
 
-**Float encoding (sensitivity ceiling).** Rather than thresholding, the full z-score value is passed as a floating-point number to the SDG tree. The tree then acts as a plain delay-and-add matched filter on continuous values, recovering the full sensitivity of direct matched filtering. Float encoding is unsuitable for neuromorphic hardware (requires 32-bit data paths at every synapse) but provides the reference ceiling against which all spike encoders are benchmarked.
+**Float encoding (sensitivity ceiling).** Rather than thresholding, the full z-score value is passed as a floating-point number to the SND tree. The tree then acts as a plain delay-and-add matched filter on continuous values, recovering the full sensitivity of direct matched filtering. Float encoding is unsuitable for neuromorphic hardware (requires 32-bit data paths at every synapse) but provides the reference ceiling against which all spike encoders are benchmarked.
 
 **Thermometer encoding (recommended).** A bank of $K$ binary spike streams is generated at uniformly spaced thresholds $(\theta_0, \theta_1, \ldots, \theta_{K-1})$, and the streams are summed to produce integer-valued outputs in $[0, K]$. Using thresholds $(0, 0.25, 0.5, 0.75, 1.0)\sigma$ with $K = 5$, even a 0.25$\sigma$ per-channel excursion fires the lowest-threshold stream. The sum is a coarsely quantised approximation to the z-score amplitude that captures sub-threshold signal information discarded by delta encoding. The hardware cost relative to delta encoding is $K$ encoding neurons and $K \times 1$-bit leaf synapses per channel, while all internal tree synapses are unchanged.
 
-**Integrate-and-fire (IaF) encoding.** Each channel maintains an accumulator $v_c$ that integrates only the positive (rectified) z-score, incrementing by $\max(z_c(t), 0)$ at each timestep. When $v_c \geq \theta_\mathrm{IAF}$, one spike fires and $v_c$ resets to zero. For wide, faint pulses where each sample contributes a small positive z-score sustained over many consecutive timesteps, the IaF encoder fires when the accumulated within-channel signal reaches $\theta_\mathrm{IAF}$, even if no single sample exceeds a useful threshold. The typical noise firing rate is $\phi(0) / \theta_\mathrm{IAF} \approx 0.40 / \theta_\mathrm{IAF}$ fires per sample (where $\phi(0) = 1/\sqrt{2\pi}$). **IaF is not effective for narrow high-DM pulses** with within-channel width $\lesssim 2$ scrunched bins: the total accumulated charge per firing opportunity is $\approx 0.25\sigma \times W_\mathrm{bins} \ll \theta_\mathrm{IAF}$, and the channel cannot fire before the pulse passes. Signal must instead be aggregated across channels by the SDG tree itself.
+**Integrate-and-fire (IaF) encoding.** Each channel maintains an accumulator $v_c$ that integrates only the positive (rectified) z-score, incrementing by $\max(z_c(t), 0)$ at each timestep. When $v_c \geq \theta_\mathrm{IAF}$, one spike fires and $v_c$ resets to zero. For wide, faint pulses where each sample contributes a small positive z-score sustained over many consecutive timesteps, the IaF encoder fires when the accumulated within-channel signal reaches $\theta_\mathrm{IAF}$, even if no single sample exceeds a useful threshold. The typical noise firing rate is $\phi(0) / \theta_\mathrm{IAF} \approx 0.40 / \theta_\mathrm{IAF}$ fires per sample (where $\phi(0) = 1/\sqrt{2\pi}$). **IaF is not effective for narrow high-DM pulses** with within-channel width $\lesssim 2$ scrunched bins: the total accumulated charge per firing opportunity is $\approx 0.25\sigma \times W_\mathrm{bins} \ll \theta_\mathrm{IAF}$, and the channel cannot fire before the pulse passes. Signal must instead be aggregated across channels by the SND tree itself.
 
 > **Threshold scale difference.** $\theta_\mathrm{IAF}$ is not comparable to the delta threshold $\theta$. At $\theta = 1.0$ (delta), $p_\mathrm{chan} \approx 16\%$. At $\theta_\mathrm{IAF} = 1.0$, $p_\mathrm{IAF} \approx 0.40/1.0 = 40\%$ — more than double, and sufficient to saturate the binary intermediate cascade. To match a given delta fire rate, use $\theta_\mathrm{IAF} \approx 0.40 / p_\mathrm{target}$; equivalently, $\theta_\mathrm{IAF} \approx 2.5$ matches delta at $\theta = 1.0\sigma$.
 
 | Mode | Output range | Leaf synapses/channel | Sensitivity | Notes |
 |---|---|---|---|---|
-| delta | 0 or 1 | $1 \times 1$-bit | ~0.66 × float | Baseline; lowest cost |
-| thermo | 0 to 5 | $5 \times 1$-bit | ~0.92 × float | Recommended; $5\times$ leaf synapses |
+| delta | 0 or 1 | $1 \times 1$-bit | ~0.66 × float | Default; lowest cost; used in current pipeline |
+| thermo | 0 to 5 | $5 \times 1$-bit | ~0.92 × float | $5\times$ leaf synapses; not used in current pipeline |
 | iaf | 0 or 1 | $1 \times 1$-bit | ~0.85 × float (wide pulses) | Per-channel accumulator state |
 | float | $\mathbb{R}$ | $1 \times 32$-bit | 1.0 × | Sensitivity ceiling; not deployable |
 
-On neuromorphic hardware, encoding maps to a neuron per channel (and per stream for thermo). In the multi-rate architecture, each scrunch band maintains its own encoder population operating at its scrunched time resolution; the encoders accumulate $S$ consecutive native samples before evaluating the threshold.
+On neuromorphic hardware, encoding maps to a neuron per channel. In the multi-rate architecture, each scrunch band maintains its own encoder population operating at its scrunched time resolution; the encoders accumulate $S$ consecutive native samples before evaluating the threshold.
 
-### 2.4 SDG Dedispersion (On-Chip)
+### 2.4 SND Dedispersion (On-Chip)
 
 #### 2.4.1 Problem Statement
 
@@ -109,15 +109,15 @@ Two tree-based algorithms achieve $O(N_\mathrm{chan} \log N_\mathrm{chan})$ addi
 
 **FDMT (Fast Dispersion Measure Transform).** FDMT supports arbitrary DM grids but computes inter-band delays that are not generally integer multiples of $\delta t$. It resolves fractional delays by distributing each input spike across two adjacent output time slots using linear interpolation — each spike contributes to *two* output cells per DM trial. On neuromorphic hardware, this doubles the effective spike rate at every tree level, compounding through the pipeline and eroding the sparse-spike advantage that makes SNN dedispersion energy-efficient. FDMT is well-suited to CPU/GPU implementations that work with dense arrays; it is poorly matched to the event-driven model of neuromorphic hardware.
 
-#### 2.4.3 The SDG Algorithm
+#### 2.4.3 The SND Algorithm
 
-The Sparse Delay-line Graph (SDG) achieves $O(N_\mathrm{chan} \log N_\mathrm{chan})$ additions per time step, supports an *arbitrary* DM trial grid (including the quasi-geometric Heimdall grid of Section 2.1), and preserves the **no-smearing property**: each input spike contributes to exactly one output cell per DM trial, at every level of the tree.
+The Sparse Delay-line Graph (SND) achieves $O(N_\mathrm{chan} \log N_\mathrm{chan})$ additions per time step, supports an *arbitrary* DM trial grid (including the quasi-geometric Heimdall grid of Section 2.1), and preserves the **no-smearing property**: each input spike contributes to exactly one output cell per DM trial, at every level of the tree.
 
 **The no-smearing property.** The delays $\delta_c(d)$ are integer by definition (equation above). Within a level-$\ell$ subtree that spans a sub-band $[f_a, f_b]$, the required inter-node delay for DM trial $d$ is:
 
 $$\tau(d) = \lfloor K_\mathrm{DM} \cdot d \cdot (f_a^{-2} - f_b^{-2}) / \delta t \rceil \in \mathbb{Z}^+$$
 
-Because every delay is an exact integer, each spike is shifted by a deterministic whole number of time steps. There is no fractional component to distribute across adjacent time slots; the spike lands in exactly one output cell. This is the precise sense in which SDG is smearing-free: it computes the same integer-delay sum as a direct implementation of the dedispersion equation, but in $O(\log N_\mathrm{chan})$ tree levels rather than $O(N_\mathrm{chan})$ direct terms.
+Because every delay is an exact integer, each spike is shifted by a deterministic whole number of time steps. There is no fractional component to distribute across adjacent time slots; the spike lands in exactly one output cell. This is the precise sense in which SND is smearing-free: it computes the same integer-delay sum as a direct implementation of the dedispersion equation, but in $O(\log N_\mathrm{chan})$ tree levels rather than $O(N_\mathrm{chan})$ direct terms.
 
 **Cluster partitioning (leaf level).** Channels are grouped into contiguous clusters of $C$ channels. Within each cluster, the range of dispersive delays is small enough that only a handful of distinct integer delays arise. The leaf cluster neuron for sub-DM trial $d$ reads channel $c$ at delay $\delta_c(d) - \delta_{c_0}(d)$ relative to the cluster reference channel $c_0$ and sums the $C$ shifted inputs. This is the only level that requires direct channel access; all subsequent levels operate on cluster-level aggregates.
 
@@ -141,11 +141,11 @@ The branching factor $B$ controls the depth-vs-fanin tradeoff. Large $B$ gives a
 
 #### 2.4.4 SNN Mapping
 
-The SDG maps onto standard SNN primitives with no approximation:
+The SND maps onto standard SNN primitives with no approximation:
 
-- **Ring buffer = neuron state.** Each SDG node stores its output history in a ring buffer of depth equal to the maximum delay any parent will request. On neuromorphic hardware, this is the neuron's internal state memory — a buffer already present in the hardware model.
-- **Integer delay = synaptic delay.** Each synapse from child to parent carries a configurable integer delay $\tau_i$. Both SpiNNaker 2 and Loihi 2 support configurable per-synapse delays as a native hardware feature. The parent neuron reads the child's history entry from $\tau_i$ timesteps ago by using a delayed synaptic connection — no additional mechanism required.
-- **Accumulation = membrane integration.** Summing the $B$ delayed inputs is the standard leaky integrate-and-fire accumulation step (here with unit weights and no leak).
+- **Ring buffer = neuron state.** Each SND node stores its output history in a ring buffer of depth equal to the maximum delay any parent will request. On neuromorphic hardware, this is the neuron's internal state memory.
+- **Integer delay = synaptic delay.** Each synapse from child to parent carries a configurable integer delay $\tau_i$. Both SpiNNaker 2 and Loihi 2 support configurable per-synapse delays as a native hardware feature. The parent neuron reads the child's history entry from $\tau_i$ timesteps ago by using a delayed synaptic connection — no additional mechanism required. **SND synapses carry no learned weight** (the tree always accumulates by 1, or passes the graded value directly); the only data field per synapse is the delay index. For the Northern Cross configuration the maximum delay is ~3000 scrunched samples (12 bits), so the delay field requires 2 bytes. Combined with a 4-byte routing key (SpiNNaker 2 hardware floor), the tight per-synapse cost is **6 bytes**, versus 8 bytes for a general SNN synapse with a weight field.
+- **Accumulation = hard-reset integration.** Summing the $B$ delayed inputs is an accumulate-and-threshold step with a **hard reset** — the accumulator clears to zero after every timestep. There is no leaky membrane potential that persists between timesteps; the only persistent per-neuron state is the threshold constant. This reduces the minimum neuron state storage to: binary mode **1 byte/neuron** (4-bit accumulator + 4-bit threshold), graded mode **2 bytes/neuron** (8-bit accumulator + 4-bit threshold), float mode **8 bytes/neuron** (float32 accumulator + float32 threshold). Bit widths are rounded to hardware-natural sizes {1, 2, 4, 8} bits. Both SpiNNaker 2 (software-defined Cortex-M4F neuron model) and Loihi 2 (configurable compartment precision, 8-bit minimum) can achieve these bounds. See `snd_neuron_state_bytes()` and `snd_synapse_bytes()` in `multirate.py`.
 
 **Fan-in / fan-out per neuron:**
 
@@ -178,7 +178,7 @@ The smearing scale grows as $\tau_\mathrm{smear} \propto \mathrm{DM} / f_c^3$: i
 
 The solution is to match the time resolution to the smearing scale at each DM. For a DM range where $\tau_\mathrm{smear} \approx S \cdot \delta t$, averaging $S$ consecutive native samples before encoding reduces the smeared pulse to approximately 1 scrunched sample, making it resolvable by the matched filter. The SNR gain over native-resolution processing of the same DM range is $\sqrt{S}$.
 
-**Scrunch band criterion.** The SDG applies integer delays in units of the scrunched time resolution $\delta t_S = S \cdot \delta t$. For a channel whose true dispersive delay is not an exact multiple of $\delta t_S$, the quantisation error is at most $\pm\,\delta t_S / 2$. If this error exceeds the effective pulse width, the pulse contribution from many channels is displaced into an adjacent scrunched bin, splitting the coherent channel sum and degrading sensitivity. The condition for reliable alignment is:
+**Scrunch band criterion.** The SND applies integer delays in units of the scrunched time resolution $\delta t_S = S \cdot \delta t$. For a channel whose true dispersive delay is not an exact multiple of $\delta t_S$, the quantisation error is at most $\pm\,\delta t_S / 2$. If this error exceeds the effective pulse width, the pulse contribution from many channels is displaced into an adjacent scrunched bin, splitting the coherent channel sum and degrading sensitivity. The condition for reliable alignment is:
 
 $$S \cdot \delta t \;\leq\; \tau_\mathrm{eff}(\mathrm{DM}) = \sqrt{\tau_\mathrm{smear}(\mathrm{DM})^2 + W_\mathrm{min}^2}$$
 
@@ -194,7 +194,7 @@ The number of bands and their DM boundaries are instrument-dependent (Section 4)
 
 #### 2.5.3 Hardware Realisation
 
-Each scrunch band runs an independent SDG tree at its own scrunched rate $\delta t_S = S \cdot \delta t$. The trees operate in parallel: the raw data stream is broadcast to all encoder populations simultaneously. On neuromorphic hardware, parallelism is natural — each band maps to an independent neural population with its own time-constant parameter. Candidate times at the scrunched rate are converted back to native samples before cross-band merging (Section 2.8).
+Each scrunch band runs an independent SND tree at its own scrunched rate $\delta t_S = S \cdot \delta t$. The trees operate in parallel: the raw data stream is broadcast to all encoder populations simultaneously. On neuromorphic hardware, parallelism is natural — each band maps to an independent neural population with its own time-constant parameter. Candidate times at the scrunched rate are converted back to native samples before cross-band merging (Section 2.8).
 
 ### 2.6 Matched Filtering (On-Chip)
 
@@ -206,13 +206,13 @@ where $\mu_d$ and $\sigma_d$ are the per-row mean and standard deviation of $y_d
 
 $$\mathrm{SNR}_d(t) = \max_{W \in \mathcal{W}} \, \mathrm{SNR}_d(t, W)$$
 
-**DM-scaled width set.** Because the SDG accumulates rounding errors at each tree level (up to $\delta t / 2$ per level), the effective pulse width at the root slightly exceeds the physical pulse width. The set $\mathcal{W}$ is therefore extended at high DM to include widths proportional to the dispersive sweep, ensuring coverage of artificially broadened pulses. The base width set and the DM-scaling coefficient are configurable parameters (Section 4).
+**DM-scaled width set.** Because the SND accumulates rounding errors at each tree level (up to $\delta t / 2$ per level), the effective pulse width at the root slightly exceeds the physical pulse width. The set $\mathcal{W}$ is therefore extended at high DM to include widths proportional to the dispersive sweep, ensuring coverage of artificially broadened pulses. The base width set and the DM-scaling coefficient are configurable parameters (Section 4).
 
 **Hardware mapping.** Each boxcar is computed as a running sum using a binary partial-sum tree with $\log_2 W$ stages. Fan-in at each summation node = 2; fan-out = 2. The depth of the matched-filter layer scales logarithmically with the maximum tested width.
 
 #### 2.6.1 Binary Intermediate Mode: Statistics Mismatch
 
-When binary intermediate activations are enabled (non-zero `leaf_threshold` or `internal_threshold`), the SDG output is sparse and approximately binary: most entries are 0, with a small fraction of 1s at rate $p \ll 1$. The standard SNR formula then has a critical failure mode.
+When binary intermediate activations are enabled (non-zero `leaf_threshold` or `internal_threshold`), the SND output is sparse and approximately binary: most entries are 0, with a small fraction of 1s at rate $p \ll 1$. The standard SNR formula then has a critical failure mode.
 
 For a row with per-sample fire rate $p$, the natural per-row standard deviation is:
 
@@ -265,9 +265,9 @@ Each island is characterised by its peak SNR and location $(d^\star, t^\star)$, 
 
 **CCL (full quality).** Candidate islands from the on-chip approximation are re-analysed in software using full connected-component labelling on the CPU, allowing accurate characterisation of overlapping or complex islands.
 
-**Cross-band candidate merging.** A bright FRB triggers sidelobe detections in bands adjacent to its true DM band, because the SDG's integer-delay rounding causes leakage across the DM grid. Sidelobe candidates are merged using a greedy SNR-sorted algorithm: candidates are processed in descending SNR order; each un-seeded candidate absorbs all other candidates within configurable DM and time tolerances. The highest-SNR candidate is retained as the group representative.
+**Cross-band candidate merging.** A bright FRB triggers sidelobe detections in bands adjacent to its true DM band, because the SND's integer-delay rounding causes leakage across the DM grid. Sidelobe candidates are merged using a greedy SNR-sorted algorithm: candidates are processed in descending SNR order; each un-seeded candidate absorbs all other candidates within configurable DM and time tolerances. The highest-SNR candidate is retained as the group representative.
 
-**Temporal coincidence veto.** Broadband RFI produces simultaneous detections across the full DM axis, while a genuine FRB is concentrated within a narrow DM range determined by its true DM and the SDG sidelobe extent. Candidates within a sliding time window are examined; if the span of DM values (in pc cm⁻³) in the window exceeds `VETO_MIN_DM_SPAN_PC`, all candidates in that window are vetoed. The threshold is chosen so that the wide DM spread of full-band RFI is vetoed while the narrow DM spread of FRB sidelobes is not.
+**Temporal coincidence veto.** Broadband RFI produces simultaneous detections across the full DM axis, while a genuine FRB is concentrated within a narrow DM range determined by its true DM and the SND sidelobe extent. Candidates within a sliding time window are examined; if the span of DM values (in pc cm⁻³) in the window exceeds `VETO_MIN_DM_SPAN_PC`, all candidates in that window are vetoed. The threshold is chosen so that the wide DM spread of full-band RFI is vetoed while the narrow DM spread of FRB sidelobes is not.
 
 The veto uses physical DM values (pc cm⁻³) rather than per-band DM trial indices. After multi-band merging, each candidate's `dm_idx` field is a local index within its originating band (e.g. 0–558 for the S=4 band covering 628–1255 pc cm⁻³), making index-based span comparisons across bands meaningless. Broadband RFI spanning all bands produces a DM value spread of $\sim$2990 pc cm⁻³ ($\approx$ the full search range); real FRB sidelobes cluster within $\lesssim$50 pc cm⁻³. A threshold of 500 pc cm⁻³ catches all events spanning more than ~17% of the search range while preserving FRBs.
 
@@ -292,10 +292,10 @@ The **Mode variation** column describes how the stage differs between graded/flo
 | 1 | **Channel flagging** | Host CPU | MAD variance test per channel; flag and replace outlier (channel, sub-window) cells with cross-channel mean | float32 [C × T] raw chunk → float32 [C × T] cleaned + bad_mask [C × W_sub] | General-purpose array arithmetic | Identical in both modes |
 | 2 | **Zero-DM subtraction** | Host CPU | Subtract instantaneous cross-channel mean (full) or thresholded excess above rolling baseline (thresholded) | float32 [C × T] cleaned → float32 [C × T] | Running mean / MAD baseline | Identical; optional stage |
 | 3 | **Encoder calibration** | Host CPU | 2-pass sigma-clip on recent history → per-channel (μ_c, σ_c); write parameters to on-chip neuron configuration registers | float32 history buffer → (μ_c, σ_c) register values | CPU memory write to chip config bus; done once per chunk (~seconds cadence), not per-sample | Identical; calibration period is independent of encoding mode |
-| 4 | **Spike encoding** | On-chip SNN | z-score threshold comparison (delta) or integrate-and-fire accumulation (IAF); 5 parallel streams (thermometer) | float32 z-score per (channel, timestep) → binary spike {0, 1} per (channel, timestep) | IaF neuron with configurable threshold θ; optional membrane accumulator and hard reset (IAF); parallel threshold bank (thermometer) | Float mode: full 32-bit z-score forwarded without thresholding; all subsequent tree synapses are 32-bit |
-| 5 | **SDG leaf cluster** | On-chip SNN | Sum C = 4 channel spikes at DM-specific integer delays δ_c(d) relative to cluster reference; one output per (cluster, DM-config, timestep) | Binary spikes from C channels, read from ring buffers at delays {δ_c(d)} → integer count ∈ [0, C] | Ring-buffer neuron state; **configurable per-synapse integer delay** (the key SDG primitive); accumulation at end of each timestep | Float mode: accumulate floats; thermometer mode: accumulate weighted integers [0, 5 × C] |
+| 4 | **Spike encoding** | On-chip SNN | z-score threshold comparison (delta) or integrate-and-fire accumulation (IAF) | float32 z-score per (channel, timestep) → binary spike {0, 1} per (channel, timestep) | IaF neuron with configurable threshold θ; optional membrane accumulator and hard reset (IAF) | Float mode: full 32-bit z-score forwarded without thresholding; all subsequent tree synapses are 32-bit |
+| 5 | **SND leaf cluster** | On-chip SNN | Sum C = 4 channel spikes at DM-specific integer delays δ_c(d) relative to cluster reference; one output per (cluster, DM-config, timestep) | Binary spikes from C channels, read from ring buffers at delays {δ_c(d)} → integer count ∈ [0, C] | Ring-buffer neuron state; **configurable per-synapse integer delay** (the key SND primitive); hard-reset accumulation at end of each timestep | Float mode: accumulate floats |
 | 6 | **Leaf binarisation** | On-chip SNN | Fire if cluster sum ≥ K_leaf; else quiescent | Integer [0, C] → binary spike {0, 1} | Threshold neuron (step activation at K_leaf) | **Graded mode: stage omitted** — integer count propagates directly to level 1. Binary mode only. |
-| 7 | **SDG internal tree** (×L levels) | On-chip SNN | At each of L levels: sum B child outputs at DM-specific integer delays; propagate accumulated sum upward | Integer or binary from level below, read from ring buffers at delays {τ_i(n, d)} → integer sum ∈ [0, B^L'] or binary | Ring-buffer neuron state per level per node; per-synapse integer delay; accumulation | Float mode: floating-point accumulation through all L levels. Binary mode: integer accumulation between each binarisation stage |
+| 7 | **SND internal tree** (×L levels) | On-chip SNN | At each of L levels: sum B child outputs at DM-specific integer delays; propagate accumulated sum upward | Integer or binary from level below, read from ring buffers at delays {τ_i(n, d)} → integer sum ∈ [0, B^L'] or binary | Ring-buffer neuron state per level per node; per-synapse integer delay; accumulation | Float mode: floating-point accumulation through all L levels. Binary mode: integer accumulation between each binarisation stage |
 | 8 | **Internal binarisation** (after each tree level) | On-chip SNN | Fire if accumulated level-L sum ≥ K_int | Integer sum → binary spike {0, 1} | Threshold neuron | **Graded mode: omitted** — integer or float propagates. Binary mode only; applied independently at every tree level |
 | 9 | **Boxcar accumulation** (matched filter stage 1) | On-chip SNN | Sliding window spike count (or float sum) over dedispersed time series; evaluated for multiple widths W simultaneously | Binary spikes (or floats) per (DM, timestep) → integer counts (or float sums) per (DM, W, timestep) | Binary mode: shift-register spike counter or ring-buffer accumulator — pure integer, O(1) per timestep per width. Float mode: running cumulative sum, requires FP | Binary mode is simpler and cheaper: counting spikes requires no arithmetic beyond an increment and decrement |
 | 10 | **Detection threshold** (matched filter stage 2) | On-chip SNN (binary) / On-chip ARM (float) | Binary mode: compare spike count to pre-configured integer threshold K_d(W) per DM row. Float mode: compute SNR = (sum − μW) / (σ√W) and compare to Θ | Integer counts or float sums → binary above-threshold mask per (DM, W, timestep) | **Binary mode: integer comparator** — K_d(W) pre-configured per (DM, W) at setup time; no division or square root at runtime. Float mode: ARM core with FP division + comparator; μ, σ estimated per chunk | Binary mode is entirely on-chip and requires only integer logic. Float mode requires the co-processor. See Section 2.6.2 for K_d formula |
@@ -311,7 +311,7 @@ The **Mode variation** column describes how the stage differs between graded/flo
 
 *Stages 1–3 are off-chip setup*, not real-time computation. The neuromorphic chip receives pre-calibrated encoding parameters (μ, σ per channel) written once per chunk; the on-chip encoding neurons simply apply them.
 
-*Stages 4–8 are purely SNN*, operating on integer spike counts through configurable per-synapse delays and threshold neurons — the core neuromorphic primitives. No floating-point is required anywhere in the SDG tree in binary or graded mode. In binary mode (Stages 6 and 8 active), every node output is {0, 1}; in graded mode (`graded_cap=15`), nodes accumulate integer counts in [0, 15] — 4-bit integers suffice at every level regardless of branching factor, since the cap is applied after each accumulation. Float mode (Stage 6 and 8 omitted) propagates full float32 and requires the co-processor for threshold normalisation.
+*Stages 4–8 are purely SNN*, operating on integer spike counts through configurable per-synapse delays and threshold neurons — the core neuromorphic primitives. No floating-point is required anywhere in the SND tree in binary or graded mode. In binary mode (Stages 6 and 8 active), every node output is {0, 1}; in graded mode (`graded_cap=15`), nodes accumulate integer counts in [0, 15] — 4-bit integers suffice at every level regardless of branching factor, since the cap is applied after each accumulation. Float mode (Stage 6 and 8 omitted) propagates full float32 and requires the co-processor for threshold normalisation.
 
 *Stage 10 is the key bifurcation between modes.* In binary mode, the detection threshold is a pre-configured integer comparison executable on-chip with no co-processor involvement. In float mode, the co-processor computes the per-row variance estimate and SNR normalisation. The binary mode pipeline from encoding through detection (Stages 4–11) is therefore implementable entirely within the SNN neurocore fabric, with the host CPU only needed for calibration (Stage 3) and post-processing (Stages 12–15).
 
@@ -319,7 +319,7 @@ The **Mode variation** column describes how the stage differs between graded/flo
 
 ### 2.10 On-Chip Power Estimation
 
-The neuromorphic power advantage of the SDG pipeline arises from event-driven execution: a neuron that does not fire consumes negligible dynamic power. However, a complete power budget must include all energy components that occur regardless of firing activity.
+The neuromorphic power advantage of the SND pipeline arises from event-driven execution: a neuron that does not fire consumes negligible dynamic power. However, a complete power budget must include all energy components that occur regardless of firing activity.
 
 #### 2.10.1 Multi-Component Energy Model
 
@@ -343,14 +343,14 @@ All power values are in watts: multiply energy in pJ by $f_S$ by count and by $1
 |---|---|---|---|---|
 | SpiNNaker 2 | 10–50 | ~0.2 | ~0.5 | 19 MB (152 × 128 KB) |
 | Loihi 2 | 5–10 | ~0.05 | ~0.1 | ~0.96 MB (120 × 8 KB) |
-| SRAM history | — | — | ~0.25 pJ/16-bit word | — |
-| DRAM (LPDDR4) | — | — | ~25 pJ/16-bit word | — |
+| SRAM history | — | — | ~0.25 pJ/word | Word = 1/4/32 bits for binary/graded/float |
+| DRAM (LPDDR4) | — | — | ~25 pJ/word | Same word-size dependence |
 
 Use `PowerModel.spinnaker2()` or `PowerModel.loihi2()` for hardware-specific estimates.
 
 **SRAM vs DRAM boundary.** The model checks whether the total history buffer fits within `PowerModel.on_chip_sram_bytes`. If it fits, it uses `history_sram_pj_per_word` (≈ 0.25 pJ/word, 100× cheaper than DRAM); otherwise it uses `history_dram_pj_per_word` (≈ 25 pJ/word). This distinction is critical: the key question for both binary and graded mode is whether the reduced-size buffer fits on-chip.
 
-**History buffer bit-width (three tree modes).** The SDG tree operates in one of three modes selected by the `graded_cap`, `leaf_threshold`, and `internal_threshold` parameters:
+**History buffer bit-width (three tree modes).** The SND tree operates in one of three modes selected by the `graded_cap`, `leaf_threshold`, and `internal_threshold` parameters:
 
 | Mode | Parameter | Node output | History bits | ~Buffer size (NC) | Fits in SpiNNaker 2 SRAM? |
 |---|---|---|---|---|---|
@@ -362,11 +362,11 @@ The theoretical 1-bit and 4-bit packed values are converted to their byte-aligne
 
 At 8-bit binary, the Northern Cross history buffer is at the edge of SpiNNaker 2's 19 MB on-chip SRAM. Graded mode (4-bit, ~9.6 MB) comfortably fits on-chip, changing the dominant power term from ~3.5 W (DRAM) to ~35 mW (SRAM) — a 100× reduction relative to float mode.
 
-**Relation to fan-out.** The dynamic term counts one energy unit per spike per neuron (fan-out = 1). The precise cost is proportional to the actual fan-out: each spike traverses one synapse per post-synaptic target. For SDG internal nodes with branching factor $B$, the actual cost is higher by a factor of $B/2$ on average. Treat the reported dynamic power as a lower bound and multiply by $B/2$ (typically ×4 for $B = 8$) for an upper bound.
+**Relation to fan-out.** The dynamic term counts one energy unit per spike per neuron (fan-out = 1). The precise cost is proportional to the actual fan-out: each spike traverses one synapse per post-synaptic target. For SND internal nodes with branching factor $B$, the actual cost is higher by a factor of $B/2$ on average. Treat the reported dynamic power as a lower bound and multiply by $B/2$ (typically ×4 for $B = 8$) for an upper bound.
 
-**DRAM dominance (float mode).** The history ring-buffer (Section 2.9) is read every scrunched timestep regardless of firing activity. For Northern Cross float mode (~77 MB at 7.25 kHz):
+**DRAM dominance (float mode).** The history ring-buffer (Section 2.9) is read every scrunched timestep regardless of firing activity. For Northern Cross float mode (~77 MB, 32-bit words at 7.25 kHz):
 
-$$P_\mathrm{DRAM} \approx 38.5 \times 10^6 \;\mathrm{words} \times 7246 \;\mathrm{Hz} \times 25 \;\mathrm{pJ} \times 10^{-12} \approx 7 \;\mathrm{W}$$
+$$P_\mathrm{DRAM} \approx 19.3 \times 10^6 \;\mathrm{words} \times 7246 \;\mathrm{Hz} \times 25 \;\mathrm{pJ} \times 10^{-12} \approx 3.5 \;\mathrm{W}$$
 
 This dwarfs all dynamic and leakage terms at binary/graded operating points ($p_\mathrm{root} \approx 0.015\%$), where the dynamic power is $\lesssim 1$ mW. Reducing the history buffer to on-chip SRAM (graded mode, ~9.6 MB) is therefore the highest-leverage architectural optimisation.
 
@@ -376,7 +376,7 @@ The model gives order-of-magnitude estimates. The following known sources of err
 
 **What the model gets right:**
 - Dynamic power is a true lower bound (fan-out underestimate aside).
-- History buffer memory (bytes) is exact, computed from the actual SDG tree structure via `compute_neuron_history_depths()`.
+- History buffer memory (bytes) is exact, computed from the actual SND tree structure via `compute_neuron_history_depths()`.
 - The SRAM/DRAM boundary check is correct at the system level.
 - The GPU reference comparison (duty-cycle-adjusted power) is methodologically sound.
 
@@ -403,19 +403,19 @@ The model gives order-of-magnitude estimates. The following known sources of err
 | Stage label | Neurons counted | Fires counted |
 |---|---|---|
 | `Encoder (S=k)` | $N_\mathrm{chan}$ | Nonzero elements in encoder output |
-| `SDG (S=k) L0` | Configs at leaf level | Nonzero in leaf-cluster output arrays |
-| `SDG (S=k) L1` … `Lm` | Configs at level $m$ | Nonzero in level-$m$ output arrays |
+| `SND (S=k) L0` | Configs at leaf level | Nonzero in leaf-cluster output arrays |
+| `SND (S=k) L1` … `Lm` | Configs at level $m$ | Nonzero in level-$m$ output arrays |
 | `MF (S=k)` | $N_\mathrm{DM} \times N_\mathrm{boxcar}$ | Nonzero root-plane cells × $N_\mathrm{boxcar}$ |
 
 History ring-buffers are registered separately via `record_dram_buffer()` and appear as DRAM entries in `full_report()`. They are registered automatically when `power_tracker` is passed to `process_filterbank_stream_multirate()`.
 
 #### 2.10.4 Sensitivity to Encoding Mode and Tree Mode
 
-| Tree mode | Encoder mode / $\theta$ | Encoder $r$ | SDG L0 $r$ | Root $r$ | Dominant cost |
+| Tree mode | Encoder mode / $\theta$ | Encoder $r$ | SND L0 $r$ | Root $r$ | Dominant cost |
 |---|---|---|---|---|---|
 | C — Float | delta, $\theta = 1.0\sigma$ | ~16% | ~50% | ~50% | DRAM (float, ~77 MB off-chip) |
 | C — Float | delta, $\theta = 1.5\sigma$ | ~7% | ~23% | ~23% | DRAM |
-| C — Float | thermo (5 streams) | ~80% | ~99% | ~99% | Dynamic + DRAM |
+| C — Float | thermo (5 streams) | ~80% | ~99% | ~99% | Dynamic + DRAM (not used in current pipeline) |
 | B — Graded | delta, $\theta = 1.5\sigma$ | ~7% | ~23% | count ≤ 15 | SRAM (~9.6 MB on-chip, ×100 cheaper) |
 | A — Binary | delta, $\theta = 1.5\sigma$, $K=2$ | ~7% | ~2.3% | ~0.015% | SRAM state (binary, ~19.3 MB marginal) |
 
@@ -438,14 +438,14 @@ stats = tracker.to_dict(energy_per_spike_pj=10.0)
 print(f"Dynamic power lower bound: {stats['_total_power_mw']:.4f} mW per beam")
 ```
 
-The `--energy-per-spike` CLI flag controls the dynamic energy constant; the remaining `PowerModel` constants use their defaults. Set `--energy-per-spike 0` to skip the power report entirely. The tracker can also be passed to `process_filterbank_stream()` (single-rate) and directly to `run_sdg()`. `power_tracker=None` (the default) has zero overhead.
+The `--energy-per-spike` CLI flag controls the dynamic energy constant; the remaining `PowerModel` constants use their defaults. Set `--energy-per-spike 0` to skip the power report entirely. The tracker can also be passed to `process_filterbank_stream()` (single-rate) and directly to `run_snd()`. `power_tracker=None` (the default) has zero overhead.
 
 ---
 
 ## 3. Design Decisions
 
-**Why SDG rather than FDMT or Taylor tree?**
-FDMT distributes each spike across two output time slots to handle fractional delays. On neuromorphic hardware, this doubles the effective spike rate per tree level, compounding through the pipeline and negating the energy advantage of sparse spiking. The Taylor tree is smearing-free but is restricted to a binary tree and a power-of-2-spaced DM grid, limiting both the achievable depth-vs-latency tradeoff and the DM grid flexibility. The SDG achieves smearing-free dedispersion with an arbitrary DM grid and configurable branching factor, enabling shallow trees and Heimdall-compatible quasi-geometric DM grids simultaneously.
+**Why SND rather than FDMT or Taylor tree?**
+FDMT distributes each spike across two output time slots to handle fractional delays. On neuromorphic hardware, this doubles the effective spike rate per tree level, compounding through the pipeline and negating the energy advantage of sparse spiking. The Taylor tree is smearing-free but is restricted to a binary tree and a power-of-2-spaced DM grid, limiting both the achievable depth-vs-latency tradeoff and the DM grid flexibility. The SND achieves smearing-free dedispersion with an arbitrary DM grid and configurable branching factor, enabling shallow trees and Heimdall-compatible quasi-geometric DM grids simultaneously.
 
 **Why incoherent rather than coherent dedispersion?**
 Coherent dedispersion requires phase-preserving voltage data and per-DM-trial complex heterodyne operations. Neither the data format (intensity filterbank) nor the SNN execution model is suited to this. Incoherent dedispersion on power data is natively compatible with the spike encoding framework and is the standard approach in real-time FRB search pipelines.
@@ -460,7 +460,7 @@ Full CCL requires global connectivity across the 2D DM–time plane, which does 
 The branching factor $B$ controls the depth-vs-fanin tradeoff: larger $B$ yields shallower trees (fewer inter-level transmissions, lower latency, less cumulative integer-delay rounding error) but higher per-node fan-in (more synapses per neuron). On chips where synapse tables are cheaper than inter-core communication — which is the case for both SpiNNaker 2 and Loihi 2 — large $B$ is preferred. The exact optimum depends on the ratio of synapse cost to communication cost for a given chip, and should be tuned at deployment time.
 
 **Scrunch band criterion: quantisation over smearing.**
-An earlier design derived scrunch factor $S$ from the condition $\tau_\mathrm{smear} = S \cdot \delta t$ (smearing fills one scrunched bin). This was motivated by the observation that scrunching beyond the smearing scale provides no additional temporal resolution. However, it ignored the effect of the integer-delay quantisation intrinsic to the SDG: the per-channel alignment error is ±$S\delta t/2$, which under the old rule equalled ±$\tau_\mathrm{smear}/2$ — up to 50% of the pulse width at each band boundary, and 76–82% for the final (highest-DM) band.
+An earlier design derived scrunch factor $S$ from the condition $\tau_\mathrm{smear} = S \cdot \delta t$ (smearing fills one scrunched bin). This was motivated by the observation that scrunching beyond the smearing scale provides no additional temporal resolution. However, it ignored the effect of the integer-delay quantisation intrinsic to the SND: the per-channel alignment error is ±$S\delta t/2$, which under the old rule equalled ±$\tau_\mathrm{smear}/2$ — up to 50% of the pulse width at each band boundary, and 76–82% for the final (highest-DM) band.
 
 The corrected criterion (Section 2.5.2) instead selects the largest $S$ such that $S \cdot \delta t \leq \tau_\mathrm{eff}$, limiting the quantisation error to ±25% of the effective pulse width at every standard boundary. This halves all scrunch factor assignments (e.g. DM = 1276 pc cm⁻³ moves from $S = 16$ to $S = 8$) and eliminates the $S = 32$ band for the Northern Cross DM range, reducing the number of bands from 6 to 5. The computational cost rises by approximately 2× in the high-DM bands; the corresponding sensitivity gain is particularly important for narrow pulses ($W \lesssim \delta t_S$) whose alignment across channels was most severely degraded by the old criterion.
 
@@ -485,10 +485,10 @@ The corrected criterion (Section 2.5.2) instead selects the largest $S$ such tha
 
 | Parameter | Value | Notes |
 |---|---|---|
-| SDG cluster size $C$ | 4 | Matches SpiNNaker 2 QPE tile |
-| SDG branching factor $B$ | 8 | 3-level tree for 256 clusters |
-| Encode mode | thermo | 5 streams at $(0, 0.25, 0.5, 0.75, 1.0)\sigma$ |
-| Encoding threshold $\theta$ | 1.0$\sigma$ | delta / iaf modes only |
+| SND cluster size $C$ | 4 | Matches SpiNNaker 2 QPE tile |
+| SND branching factor $B$ | 8 | 3-level tree for 256 clusters |
+| Encode mode | delta | Single threshold stream |
+| Encoding threshold $\theta$ | 1.0$\sigma$ | |
 | Max scrunch factor $S_\mathrm{max}$ | 4 | Prevents over-scrunching of narrow pulses |
 | Detection threshold $\Theta$ | 5.5$\sigma$ | Lower to 8.0 when using binary intermediate mode (see below) |
 | CCL closing element | 9 × 9 | Bridges inter-trial gaps |
@@ -502,7 +502,7 @@ The corrected criterion (Section 2.5.2) instead selects the largest $S$ such tha
 | Veto DM-span threshold | 500 pc cm⁻³ | ~17% of full 10–3000 range; uses physical DM values |
 | Channel flagging $\kappa$ | 5 | |
 
-**Binary intermediate mode parameters.** When binarising SDG intermediate nodes (`leaf_threshold`, `internal_threshold` > 0), the SNR calibration differs from graded/float mode because the DM-time plane is sparse binary rather than near-Gaussian. The verified operating point for the Northern Cross is:
+**Binary intermediate mode parameters.** When binarising SND intermediate nodes (`leaf_threshold`, `internal_threshold` > 0), the SNR calibration differs from graded/float mode because the DM-time plane is sparse binary rather than near-Gaussian. The verified operating point for the Northern Cross is:
 
 | Parameter | Value | Effect |
 |---|---|---|
@@ -555,7 +555,7 @@ At DM = 1276 pc cm⁻³ (Band 3, $S = 8$ under the new criterion), intra-channel
 
 For real-time operation, the neuromorphic chip must complete one timestep of the Band-$k$ pipeline within $\delta t_k = S_k \times 0.138$ ms. The most demanding band is Band 0 ($S = 1$, $\delta t = 138$ µs).
 
-**Compute check.** Band 0 contains 37,987 SDG neurons. Distributed across 152 SpiNNaker 2 cores, each core handles ~250 neurons. At 300 MHz, 250 neuron updates require ~10 µs — well within 138 µs. The bottleneck is not arithmetic but synchronization.
+**Compute check.** Band 0 contains 37,987 SND neurons. Distributed across 152 SpiNNaker 2 cores, each core handles ~250 neurons. At 300 MHz, 250 neuron updates require ~10 µs — well within 138 µs. The bottleneck is not arithmetic but synchronization.
 
 **SpiNNaker 2 synchronization constraint.** SpiNNaker 2 uses a global barrier at the end of every timestep to guarantee spike delivery before the next step begins. The minimum achievable timestep with global synchronization is approximately 200–500 µs (router propagation latency across the chip mesh), **exceeding the 138 µs requirement of Band 0**. Mitigation options:
 
@@ -569,21 +569,27 @@ Bands 1–5 ($\delta t \geq 276$ µs) are within reach of standard SpiNNaker 2 s
 
 #### 4.1.6 Resource Utilisation
 
-The full 6-band pipeline (encoding + SDG trees, excluding matched filter and detection) requires:
+The full 6-band pipeline (encoding + SND trees, excluding matched filter and detection) requires:
 
 | Resource | Value |
 |---|---|
 | Total encoding neurons | 6 144 |
-| Total SDG neurons | 124 680 |
-| Total SDG synapses (delta) | 925 956 |
-| History buffer (16-bit) | 38.5 MB |
-| Spike input buffer (1-byte) | 39 KB |
-| SDG neuron/synapse memory | 9.4 MB |
-| **Total on-chip memory** | **~47.6 MB** |
+| Total SND neurons | 124 680 |
+| Total SND synapses (delta) | 925 956 |
+| History buffer — binary (1-bit/entry) | ~2.4 MB |
+| History buffer — graded (4-bit/entry) | ~9.6 MB |
+| History buffer — float (32-bit/entry) | ~77 MB |
+| Spike input buffer (1-bit/sample) | ~5 KB |
+| SND neuron/synapse memory¹ | ~5.7 MB |
+| **Total — binary mode** | **~8.1 MB** |
+| **Total — graded mode** | **~15.3 MB** |
+| **Total — float mode** | **~83 MB** |
+
+¹ Tight bounds: 1 B/neuron (binary), 2 B/neuron (graded), 8 B/neuron (float); 6 B/synapse across all modes (4 B routing key + 2 B delay, no weight field). Computed by `snd_neuron_state_bytes()` and `snd_synapse_bytes()` in `multirate.py`.
 
 Per-band breakdown:
 
-| Band ($S$) | SDG neurons | SDG synapses | History (MB) |
+| Band ($S$) | SND neurons | SND synapses | History (MB) |
 |---|---|---|---|
 | 1 | 37 987 | 283 708 | 8.77 |
 | 2 | 19 566 | 145 096 | 6.83 |
@@ -594,7 +600,7 @@ Per-band breakdown:
 
 The matched filter and detection layers add approximately 9 000 neurons and 20 000 synapses.
 
-**Encoding-mode synapse scaling.** SDG synapses are partitioned into *leaf synapses* (level-0 connections from encoder neurons to the first cluster layer) and *internal synapses* (levels 1+ tree-to-tree connections). Only leaf synapses scale with the encoding mode; internal synapses are determined entirely by the tree topology and DM grid and are independent of the encoder.
+**Encoding-mode synapse scaling.** SND synapses are partitioned into *leaf synapses* (level-0 connections from encoder neurons to the first cluster layer) and *internal synapses* (levels 1+ tree-to-tree connections). Only leaf synapses scale with the encoding mode; internal synapses are determined entirely by the tree topology and DM grid and are independent of the encoder.
 
 | Encoding mode | Leaf synapse multiplier | Internal synapses |
 |---|---|---|
@@ -617,9 +623,7 @@ Switching from delta to thermo encoding increases total synapses by a factor of 
 
 **Potential improvements.**
 
-*Reduce history buffer bitwidth.* Using 8-bit integers instead of 16-bit halves the buffer to ~19 MB. The maximum accumulated count per sample is bounded by $C \times B^L \leq 256$, within 8-bit range for most tree levels.
-
-*Progressive quantisation.* At high DM, accumulated counts are noise-dominated; 4-bit or 1-bit quantisation at upper tree levels may be sufficient, compressing high-band memory substantially.
+*~~Reduce history buffer bitwidth~~* (**implemented**). The history buffer uses mode-appropriate precision: 1-bit (binary), 4-bit (graded), 32-bit (float). Neuron state and synapse delay fields similarly use tight bit widths; see the resource table footnote and `multirate.py:snd_neuron_state_bytes()`, `snd_synapse_bytes()`.
 
 *DM grid coarsening.* Spacings as fine as 0.09 pc cm⁻³ near DM = 10 are finer than needed for extragalactic FRBs. A coarser grid at low DM would reduce Band 0 neuron count proportionally.
 
@@ -629,15 +633,15 @@ Switching from delta to thermo encoding increases total synapses by a factor of 
 
 SpiNNaker 2 is manufactured by IMEC in 22 nm FD-SOI. Each chip contains 152 Arm M4F cores grouped in QPE tiles of 4 cores. Each core supports ~1000 neurons and ~16,000 synapses in a typical SNN workload.
 
-The $C = 4$ cluster partitioning aligns naturally with the QPE tile: one QPE tile processes one leaf cluster. With 124,680 SDG neurons at ~1000 neurons/core, the SDG trees require approximately **125 cores** (~1 SpiNNaker 2 chip). Including matched filtering and detection, the full pipeline is estimated at **~3 SpiNNaker 2 chips**.
+The $C = 4$ cluster partitioning aligns naturally with the QPE tile: one QPE tile processes one leaf cluster. With 124,680 SND neurons at ~1000 neurons/core, the SND trees require approximately **125 cores** (~1 SpiNNaker 2 chip). Including matched filtering and detection, the full pipeline is estimated at **~3 SpiNNaker 2 chips** by neuron count. The bottleneck in binary mode is memory: the ~2.4 MB history buffer fits comfortably within SpiNNaker 2's 19 MB on-chip SRAM; the ~5.7 MB neuron/synapse table (tight bounds) adds a further ~5.7 MB, giving a total memory requirement of ~8.1 MB — well within a single chip's SRAM.
 
 The 38.5 MB history buffer exceeds the 1 MB local SRAM per core; Band 0 (8.77 MB) must be distributed across ~9 cooperative cores or offloaded to external DRAM. Band 0 real-time feasibility requires the mitigation strategies described in Section 4.1.5.
 
 #### 4.1.8 Intel Loihi 2 Mapping
 
-Intel Loihi 2 (Intel 4 process, 31 mm²) contains 1 million programmable neuron compartments and 120 neurocore tiles, each with 8 KB local SRAM, plus on-package LPDDR4 DRAM accessible via Lakemont management cores. The chip supports configurable per-synapse delays, directly matching the SDG delay-line requirement.
+Intel Loihi 2 (Intel 4 process, 31 mm²) contains 1 million programmable neuron compartments and 120 neurocore tiles, each with 8 KB local SRAM, plus on-package LPDDR4 DRAM accessible via Lakemont management cores. The chip supports configurable per-synapse delays, directly matching the SND delay-line requirement.
 
-With 131,680 total neurons (SDG + encoding + detection), the pipeline fits within a **single Loihi 2 chip** by neuron count. The 38.5 MB history buffer far exceeds the 960 KB aggregate on-chip SRAM (120 × 8 KB) and must be offloaded to on-package DRAM. Under this arrangement the pipeline fits on **1–2 Loihi 2 chips**. All six bands can run in real time (Section 4.1.5).
+With 131,680 total neurons (SND + encoding + detection), the pipeline fits within a **single Loihi 2 chip** by neuron count. The 38.5 MB history buffer far exceeds the 960 KB aggregate on-chip SRAM (120 × 8 KB) and must be offloaded to on-package DRAM. Under this arrangement the pipeline fits on **1–2 Loihi 2 chips**. All six bands can run in real time (Section 4.1.5).
 
 ---
 
@@ -655,7 +659,7 @@ With 131,680 total neurons (SDG + encoding + detection), the pipeline fits withi
 │  Encoding            Encoding           Encoding           │
 │  (N_chan neurons)    (N_chan)           (N_chan)            │
 │       │                  │                  │              │
-│  SDG tree            SDG tree          SDG tree            │
+│  SND tree            SND tree          SND tree            │
 │  (DM_0–DM_1)         (DM_1–DM_2)       (DM_{K-1}–DM_K)   │
 │       │                  │                  │              │
 │  Boxcar MF           Boxcar MF         Boxcar MF           │

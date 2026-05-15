@@ -1,7 +1,7 @@
 """DM-time location accuracy: how close is the recovered (DM, t) to the injected one?
 
 For a range of injected (DM, t) values across the operational space and a
-range of S/N values, run SDG and measure the offset between the recovered
+range of S/N values, run SND and measure the offset between the recovered
 peak location and the injected location. Report the distribution.
 
 Synthetic-data study. Useful for characterising pipeline calibration before
@@ -21,7 +21,7 @@ import matplotlib.pyplot as plt
 
 from neurofrb import (
     Instrument, make_filterbank, delta_encode, integer_delta_dm_grid,
-    SDGPlan, run_sdg,
+    SNDPlan, run_snd,
     boxcar_matched_filter_dm_scaled, measure_noise_sigma,
 )
 
@@ -52,14 +52,14 @@ def main():
     dm_grid = integer_delta_dm_grid(max_dm=args.max_dm, instrument=instr)
     print(f"DM grid: {len(dm_grid)} trials")
 
-    print("Building SDG plan...")
+    print("Building SND plan...")
     t0 = time.time()
-    plan = SDGPlan(instr, dm_grid)
+    plan = SNDPlan(instr, dm_grid)
     print(f"  {plan.total_neurons()} neurons ({time.time()-t0:.1f}s)")
 
     print("Measuring noise sigma from a single noise realisation...")
     spec_n = make_filterbank(instr, include_frb=False, seed=11)
-    plane_n = run_sdg(delta_encode(spec_n), plan)
+    plane_n = run_snd(delta_encode(spec_n), plan)
     sigma = measure_noise_sigma(plane_n)
     print(f"  sigma = {sigma:.4f}")
 
@@ -74,7 +74,7 @@ def main():
                     instr, include_frb=True, dm_true=dm_true, snr=snr,
                     t0_ms=t0_ms_inj, seed=30000 + r,
                 )
-                plane = run_sdg(delta_encode(spec_s), plan)
+                plane = run_snd(delta_encode(spec_s), plan)
                 mf = boxcar_matched_filter_dm_scaled(
                     plane, dm_grid, instr,
                     base_widths=(1, 2, 4, 8), smearing_factor=0.1,

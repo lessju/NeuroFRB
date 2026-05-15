@@ -1,13 +1,13 @@
 """neurofrb: spike-based FRB dedispersion on neuromorphic hardware.
 
 Core pipeline:
-    SigprocReader → preprocess_filterbank → encode → run_sdg
+    SigprocReader → preprocess_filterbank → encode → run_snd
     → boxcar_matched_filter_dm_scaled_fast → Candidate list
 
 Key classes:
     MultiRateOrchestrator — multi-band (time-scrunching) pipeline
     StreamingPipelineConfig — single-rate streaming pipeline
-    SDGPlan — pre-computed tree structure for SDG dedispersion
+    SNDPlan — pre-computed tree structure for SND dedispersion
     Instrument — telescope / filterbank parameters
 
 Reference algorithms (for comparison):
@@ -42,8 +42,8 @@ from .matched_filters import (
 from .direct import direct_dedisperse, direct_dedisperse_grid
 from .taylor import TaylorPlan, run_taylor
 from .fdmt import FDMTPlan, run_fdmt
-from .sdg import SDGPlan, run_sdg, make_log_dm_grid, make_uniform_dm_grid, make_cluster_partition
-from .sdg_gated import GatedSDGPlan, build_gated_plan, run_gated_sdg
+from .snd import SNDPlan, run_snd, make_log_dm_grid, make_uniform_dm_grid, make_cluster_partition
+from .snd_gated import GatedSNDPlan, build_gated_plan, run_gated_snd
 from .sigproc import SigprocHeader, SigprocReader, read_sigproc_header
 from .rfi import preprocess_filterbank, flag_channels, flag_channels_windowed, zero_dm_filter, thresholded_zero_dm_filter
 from .streaming import (
@@ -62,6 +62,8 @@ from .multirate import (
     intra_channel_smearing_ms,
     compute_neuron_history_depths,
     history_buffer_bytes,
+    snd_neuron_state_bytes,
+    snd_synapse_bytes,
     merge_multiband_candidates,
     temporal_coincidence_veto,
     process_filterbank_stream_multirate,

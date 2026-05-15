@@ -22,7 +22,7 @@ import matplotlib.pyplot as plt
 
 from neurofrb import (
     Instrument, make_filterbank, delta_encode, integer_delta_dm_grid,
-    SDGPlan, run_sdg, TaylorPlan, run_taylor, FDMTPlan, run_fdmt,
+    SNDPlan, run_snd, TaylorPlan, run_taylor, FDMTPlan, run_fdmt,
     boxcar_matched_filter, measure_noise_sigma,
 )
 
@@ -83,8 +83,8 @@ def main():
 
     print("Building plans...")
     t0 = time.time()
-    sdg = SDGPlan(instr, dm_grid)
-    print(f"  SDG: {sdg.total_neurons()} neurons ({time.time()-t0:.1f}s)")
+    snd = SNDPlan(instr, dm_grid)
+    print(f"  SND: {snd.total_neurons()} neurons ({time.time()-t0:.1f}s)")
     t0 = time.time()
     taylor = TaylorPlan(instr, dm_grid)
     print(f"  Taylor: {taylor.total_neurons()} neurons ({time.time()-t0:.1f}s)")
@@ -93,7 +93,7 @@ def main():
     print(f"  FDMT: {fdmt.total_neurons()} neurons ({time.time()-t0:.1f}s)")
     fdmt_dm_grid = fdmt.root_dm_grid()
 
-    methods = ["sdg", "taylor", "fdmt_no_smear", "fdmt_cumsum"]
+    methods = ["snd", "taylor", "fdmt_no_smear", "fdmt_cumsum"]
 
     # Pre-compute noise planes per realisation per method (reuse for all SNRs)
     print(f"\nPre-computing noise planes for {n_realisations} realisations...")
@@ -102,10 +102,10 @@ def main():
     for r in range(n_realisations):
         spec_n = make_filterbank(instr, include_frb=False, seed=10000 + r)
         sp_n = delta_encode(spec_n)
-        # SDG noise
-        plane = run_sdg(sp_n, sdg)
-        noise_planes["sdg"].append(plane)
-        noise_sigmas["sdg"].append(measure_noise_sigma(plane))
+        # SND noise
+        plane = run_snd(sp_n, snd)
+        noise_planes["snd"].append(plane)
+        noise_sigmas["snd"].append(measure_noise_sigma(plane))
         # Taylor noise
         plane = run_taylor(sp_n, taylor)
         noise_planes["taylor"].append(plane)
@@ -135,7 +135,7 @@ def main():
                 t0_ms=100.0, seed=20000 + r,
             )
             sp_s = delta_encode(spec_s)
-            signal_planes["sdg"].append(run_sdg(sp_s, sdg))
+            signal_planes["snd"].append(run_snd(sp_s, snd))
             signal_planes["taylor"].append(run_taylor(sp_s, taylor))
             signal_planes["fdmt_no_smear"].append(run_fdmt(sp_s, fdmt, init_mode="no_smear"))
             signal_planes["fdmt_cumsum"].append(run_fdmt(sp_s, fdmt, init_mode="cumsum"))
@@ -177,7 +177,7 @@ def main():
                               sharey=True)
     if len(snr_values) == 1:
         axes = [axes]
-    colors = {"sdg": "tab:green", "taylor": "tab:blue",
+    colors = {"snd": "tab:green", "taylor": "tab:blue",
                 "fdmt_no_smear": "tab:orange", "fdmt_cumsum": "tab:red"}
     for ax, snr in zip(axes, snr_values):
         for m in methods:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Batch SDG pipeline runner: processes multiple filterbank files in parallel.
+"""Batch SND pipeline runner: processes multiple filterbank files in parallel.
 
 Input directory layout expected:
     <input_dir>/
@@ -15,7 +15,7 @@ Output directory layout produced:
         ├── CUT_A_110_inj_13_processed.fil  → symlink to input
         ├── CUT_A_110_inj_params.csv        → symlink to input
         ├── <datetime>_all_candidates.csv   → symlink to Heimdall output
-        └── sdg_candidates.cand             ← pipeline output
+        └── snd_candidates.cand             ← pipeline output
 
 Usage:
     python scripts/batch_run_pipeline.py <input_dir> <output_dir> [options]
@@ -163,7 +163,7 @@ def _update_progress(log_path: Path, lock, key: str, status: str, extra: dict | 
 # ---------------------------------------------------------------------------
 
 def _process_one(work: tuple) -> tuple[str, bool, str | None]:
-    """Worker: set up output directory and run the SDG pipeline for one fil."""
+    """Worker: set up output directory and run the SND pipeline for one fil."""
     fil_str, out_dir_str, log_str, lock, cfg, task_idx = work
 
     fil_path = Path(fil_str)
@@ -207,8 +207,8 @@ def _process_one(work: tuple) -> tuple[str, bool, str | None]:
         else:
             log.warning(f"No Heimdall candidates found for {fil_path.name}")
 
-        # --- 4. Run SDG pipeline ---
-        output_cand = out_sub / "sdg_candidates.cand"
+        # --- 4. Run SND pipeline ---
+        output_cand = out_sub / "snd_candidates.cand"
         _update_progress(log_path, lock, key, "running", {"output_dir": str(out_sub)})
 
         reader = SigprocReader(str(fil_path))
@@ -347,9 +347,9 @@ def main() -> None:
     parser.add_argument("--chunk-samples", type=int, default=65536,
                         help="Chunk size in samples (default: %(default)s)")
     parser.add_argument("--cluster-size", type=int, default=4,
-                        help="SDG cluster size (default: %(default)s)")
+                        help="SND cluster size (default: %(default)s)")
     parser.add_argument("--branching-factor", type=int, default=8,
-                        help="SDG branching factor (default: %(default)s)")
+                        help="SND branching factor (default: %(default)s)")
     parser.add_argument("--boxcar-smearing", type=float, default=0.1,
                         help="Boxcar DM smearing factor (default: %(default)s)")
     parser.add_argument("--multi-rate", action="store_true",

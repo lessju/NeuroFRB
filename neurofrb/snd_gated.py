@@ -1,12 +1,12 @@
-"""Activity-gated SDG: coarse-DM trunk runs always, fine-DM branches activate on demand.
+"""Activity-gated SND: coarse-DM trunk runs always, fine-DM branches activate on demand.
 
-This implements the qualitative architectural advantage of SDG over GPU pipelines:
+This implements the qualitative architectural advantage of SND over GPU pipelines:
 quiet sky activates only the coarse-DM trunk, while burst-active sky activates
 fine-DM branches near regions of detected activity.
 
 Implementation strategy:
-  1. Build a coarse SDG plan with sparse DM trials covering the full range.
-  2. Build several fine SDG plans, each covering a small DM sub-range with
+  1. Build a coarse SND plan with sparse DM trials covering the full range.
+  2. Build several fine SND plans, each covering a small DM sub-range with
      dense DM trials.
   3. Run the coarse plan on every input.
   4. For each tick of coarse output, identify (DM-range, time) regions where
@@ -14,7 +14,7 @@ Implementation strategy:
   5. Run fine plans only for those regions.
   6. Combine coarse and (activated) fine outputs into a single DM-time plane.
 
-For now this is a software-level orchestration of the SDG plans. On real
+For now this is a software-level orchestration of the SND plans. On real
 neuromorphic hardware the gating would be implemented with neurons that gate
 downstream cluster activations directly.
 """
@@ -22,15 +22,15 @@ downstream cluster activations directly.
 from dataclasses import dataclass
 import numpy as np
 from .instrument import Instrument
-from .sdg import SDGPlan, run_sdg, make_log_dm_grid
+from .snd import SNDPlan, run_snd, make_log_dm_grid
 
 
 @dataclass
-class GatedSDGPlan:
+class GatedSNDPlan:
     """Coarse trunk + fine branches for activity-gated dedispersion."""
     instrument: Instrument
-    coarse_plan: SDGPlan
-    fine_plans: list                # list of SDGPlan, one per DM sub-range
+    coarse_plan: SNDPlan
+    fine_plans: list                # list of SNDPlan, one per DM sub-range
     fine_dm_ranges: list            # list of (dm_min, dm_max) per fine plan
     activation_threshold: float = 6.0  # in matched-filter S/N units
 
@@ -54,19 +54,19 @@ def build_gated_plan(
     n_fine_branches: int = 8,
     n_fine_per_branch: int = 64,
     cluster_size: int = 4,
-) -> GatedSDGPlan:
+) -> GatedSNDPlan:
     """Build a gated plan with a coarse trunk and several fine branches.
 
     The coarse trunk has n_coarse log-spaced DM trials. The DM range is then
     partitioned into n_fine_branches contiguous sub-ranges, each covered by a
-    fine SDGPlan with n_fine_per_branch DM trials.
+    fine SNDPlan with n_fine_per_branch DM trials.
     """
-    from .sdg import make_cluster_partition
+    from .snd import make_cluster_partition
     cluster_partition = make_cluster_partition(instrument.n_chan, cluster_size, balanced=True)
 
     coarse_grid = make_log_dm_grid(dm_min=1.0, dm_max=dm_max, n_dms=n_coarse)
     coarse_grid = np.concatenate([[0.0], coarse_grid])  # always include DM=0
-    coarse_plan = SDGPlan(instrument, coarse_grid, cluster_partition=cluster_partition)
+    coarse_plan = SNDPlan(instrument, coarse_grid, cluster_partition=cluster_partition)
 
     fine_plans = []
     fine_ranges = []
@@ -79,10 +79,10 @@ def build_gated_plan(
             sub_grid = np.linspace(0.0, dm_hi, n_fine_per_branch)
         else:
             sub_grid = np.geomspace(dm_lo, dm_hi, n_fine_per_branch)
-        fine_plans.append(SDGPlan(instrument, sub_grid, cluster_partition=cluster_partition))
+        fine_plans.append(SNDPlan(instrument, sub_grid, cluster_partition=cluster_partition))
         fine_ranges.append((dm_lo, dm_hi))
 
-    return GatedSDGPlan(
+    return GatedSNDPlan(
         instrument=instrument,
         coarse_plan=coarse_plan,
         fine_plans=fine_plans,
@@ -90,13 +90,13 @@ def build_gated_plan(
     )
 
 
-def run_gated_sdg(
+def run_gated_snd(
     spike_input: np.ndarray,
-    plan: GatedSDGPlan,
+    plan: GatedSNDPlan,
     activation_mode: str = "relative",
     overlap_branches: bool = True,
 ):
-    """Run gated SDG: coarse trunk always, fine branches per activation.
+    """Run gated SND: coarse trunk always, fine branches per activation.
 
     activation_mode controls how a branch is decided to be active:
       'maximum'  : activate iff max coarse_mf in this branch's DM range
@@ -118,7 +118,7 @@ def run_gated_sdg(
     """
     from .reference import boxcar_matched_filter, measure_noise_sigma
 
-    coarse_plane = run_sdg(spike_input, plan.coarse_plan)
+    coarse_plane = run_snd(spike_input, plan.coarse_plan)
     coarse_mf = boxcar_matched_filter(coarse_plane, widths=(1, 2, 4, 8))
 
     fine_outputs = {}
@@ -196,7 +196,7 @@ def run_gated_sdg(
         activation_decisions.append(decision)
         if active:
             fine_plan = plan.fine_plans[branch_idx]
-            fine_plane = run_sdg(spike_input, fine_plan)
+            fine_plane = run_snd(spike_input, fine_plan)
             fine_outputs[branch_idx] = (fine_plan.dm_grid, fine_plane)
             neurons_used += fine_plan.total_neurons()
             synapses_used += fine_plan.total_synapses()

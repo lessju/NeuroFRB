@@ -14,7 +14,7 @@ Outputs a JSON file with:
     - per-candidate: matched (bool), matched injection
     - aggregate: completeness, fp_count, fp_per_injection
 
-This is the script the user runs after both Heimdall and SDG have produced
+This is the script the user runs after both Heimdall and SND have produced
 their respective candidate files. Run it twice — once for each pipeline —
 and compare the metrics.
 """
@@ -40,7 +40,7 @@ def main():
     p.add_argument("--dm-tol-pct", type=float, default=5.0)
     p.add_argument("--time-tol-ms", type=float, default=50.0)
     p.add_argument("--label", default="pipeline",
-                    help="Label for this run (e.g. 'heimdall' or 'sdg')")
+                    help="Label for this run (e.g. 'heimdall' or 'snd')")
     args = p.parse_args()
 
     cands = read_candidates_cand_format(args.candidates_cand)

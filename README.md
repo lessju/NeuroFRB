@@ -1,6 +1,6 @@
-# neurofrb_sdg
+# neurofrb
 
-Spike-based dedispersion algorithms for FRB detection on neuromorphic hardware. Provides a clean reference implementation of Taylor tree, FDMT (with two initialisation modes), and SDG — a new Sparse Delay-line Graph algorithm designed for spike inputs from the ground up.
+Spike-based dedispersion algorithms for FRB detection on neuromorphic hardware. Provides a clean reference implementation of Taylor tree, FDMT (with two initialisation modes), and SND — a new Sparse Delay-line Graph algorithm designed for spike inputs from the ground up.
 
 This package is the supporting code for the NEURO-FRB methods paper. It is intentionally `numpy`-only, no PyTorch, no neuromorphic-hardware dependencies — the goal is a clean reference any reviewer can install, run, and reason about.
 
@@ -29,16 +29,16 @@ python scripts/run_sensitivity_sweep.py
 
 | File | What it does |
 |---|---|
-| `neurofrb_sdg/instrument.py` | Northern Cross parameters, dispersion math, integer-δ DM grid |
-| `neurofrb_sdg/synthetic.py` | Filterbank generation with injectable dispersed FRB pulses |
-| `neurofrb_sdg/encoders.py` | Spike encoders (delta, graded, multi-threshold, multi-rate) |
-| `neurofrb_sdg/reference.py` | Direct dedispersion + fixed and DM-scaled matched filter |
-| `neurofrb_sdg/taylor.py` | Taylor tree dedispersion (graded mode) |
-| `neurofrb_sdg/fdmt.py` | FDMT with both `cumsum` and `no_smear` initialisation |
-| `neurofrb_sdg/sdg.py` | SDG: the new algorithm |
-| `neurofrb_sdg/sdg_gated.py` | Activity-gated SDG (research direction; see methods paper §8) |
-| `neurofrb_sdg/sigproc.py` | SIGPROC `.fil` reader (header parser + chunked reader) |
-| `neurofrb_sdg/streaming.py` | Streaming SDG processor with Heimdall-format `.cand` output |
+| `neurofrb/instrument.py` | Northern Cross parameters, dispersion math, integer-δ DM grid |
+| `neurofrb/synthetic.py` | Filterbank generation with injectable dispersed FRB pulses |
+| `neurofrb/encoders.py` | Spike encoders (delta, graded, multi-threshold, multi-rate) |
+| `neurofrb/reference.py` | Direct dedispersion + fixed and DM-scaled matched filter |
+| `neurofrb/taylor.py` | Taylor tree dedispersion (graded mode) |
+| `neurofrb/fdmt.py` | FDMT with both `cumsum` and `no_smear` initialisation |
+| `neurofrb/snd.py` | SND: the new algorithm |
+| `neurofrb/snd_gated.py` | Activity-gated SND (research direction; see methods paper §8) |
+| `neurofrb/sigproc.py` | SIGPROC `.fil` reader (header parser + chunked reader) |
+| `neurofrb/streaming.py` | Streaming SND processor with Heimdall-format `.cand` output |
 | `tests/test_correctness.py` | Unit tests |
 | `scripts/run_pipeline_on_fil.py` | **Main entry point**: `.fil` → `.cand` |
 | `scripts/run_demo.py` | End-to-end demo of all four algorithms (matched-filter plots) |
@@ -49,7 +49,7 @@ python scripts/run_sensitivity_sweep.py
 | `scripts/run_width_recovery.py` | Pulse width recovery |
 | `scripts/run_rfi_sweep.py` | Detection vs FP rate as synthetic RFI severity increases |
 | `scripts/match_candidates_to_injections.py` | TP/FP labelling against an injection truth file |
-| `scripts/compare_pipelines.py` | Aggregate SDG vs Heimdall metrics across a dataset |
+| `scripts/compare_pipelines.py` | Aggregate SND vs Heimdall metrics across a dataset |
 | `scripts/run_activity_gating_demo.py` | Quiet-sky vs FRB compute usage demonstration |
 | `scripts/_sensitivity_one_run.py` | Subprocess helper for the sweep |
 | `scripts/_analysis_utils.py` | Shared helpers for the analysis scripts |
@@ -65,7 +65,7 @@ dataset/
   obs_001.fil
   obs_001.injections.json
   obs_001_heimdall.cand    # produced by Heimdall (run separately)
-  obs_001_sdg.cand         # produced by run_pipeline_on_fil.py
+  obs_001_snd.cand         # produced by run_pipeline_on_fil.py
   obs_002.fil
   ...
 ```
@@ -82,10 +82,10 @@ for f in dataset/*.fil; do
   mv "${base}.cand" "${base}_heimdall.cand"
 done
 
-# Step 2: SDG on each file
+# Step 2: SND on each file
 for f in dataset/*.fil; do
   base=${f%.fil}
-  python scripts/run_pipeline_on_fil.py "$f" "${base}_sdg.cand" \
+  python scripts/run_pipeline_on_fil.py "$f" "${base}_snd.cand" \
     --max-dm 3000 --threshold 6.0
 done
 
@@ -94,16 +94,16 @@ python scripts/compare_pipelines.py dataset/ \
   --output-json comparison.json --output-png comparison.png
 ```
 
-If you want SDG to use Heimdall's exact DM grid for trial-by-trial comparability, run one Heimdall pass first, then pass `--dm-grid-from-file`:
+If you want SND to use Heimdall's exact DM grid for trial-by-trial comparability, run one Heimdall pass first, then pass `--dm-grid-from-file`:
 
 ```bash
-python scripts/run_pipeline_on_fil.py obs_001.fil obs_001_sdg.cand \
+python scripts/run_pipeline_on_fil.py obs_001.fil obs_001_snd.cand \
   --dm-grid-from-file obs_001_heimdall.cand
 ```
 
 ---
 
-## What is SDG?
+## What is SND?
 
 **Sparse Delay-line Graph** dedispersion. It is a hierarchical tree of LIF-style neurons connected by synapses with programmable per-connection delays, designed specifically for spike inputs and neuromorphic hardware. The core data flow is "shift and add" all the way down — exactly what the per-synapse-delay feature on SpiNNaker2 and Loihi 2 is built for.
 
@@ -125,11 +125,11 @@ For binary spike inputs from a delta encoder, the same operation is a bug. A sin
 
 We verified this by experiment: side-by-side comparison of FDMT cumsum vs no-smear inits on identical spike inputs shows the cumsum init detecting at roughly 2× lower S/N than no-smear at the same injection.
 
-**SDG never integrates spikes within a channel.** Each spike contributes to exactly one output (DM, time) cell after dedispersion. This is one place where SDG diverges from continuous-data thinking — but it's the right move for spike inputs.
+**SND never integrates spikes within a channel.** Each spike contributes to exactly one output (DM, time) cell after dedispersion. This is one place where SND diverges from continuous-data thinking — but it's the right move for spike inputs.
 
 ### Difference 2: configurable cluster size
 
-Taylor tree pairs adjacent channels (cluster size 2). FDMT iterations conceptually have cluster size 2 as well. SDG allows clusters of arbitrary size, and the default is 4 because SpiNNaker2 cores are organised in QPE groups of 4 — fitting one cluster per core makes the routing trivial.
+Taylor tree pairs adjacent channels (cluster size 2). FDMT iterations conceptually have cluster size 2 as well. SND allows clusters of arbitrary size, and the default is 4 because SpiNNaker2 cores are organised in QPE groups of 4 — fitting one cluster per core makes the routing trivial.
 
 Larger clusters → fewer levels in the tree → less pipeline latency → potentially less compute saving across DM trials. The optimum is empirical and depends on the hardware's per-core fan-in limits versus the routing fabric's bandwidth. The default of 4 is a reasonable starting point.
 
@@ -137,13 +137,13 @@ Larger clusters → fewer levels in the tree → less pipeline latency → poten
 
 The dispersion law is 1/f², which is steeply varying at the bottom of the band and shallow at the top. So the bottom-of-band channel pairs see much larger relative delays per pair than top-of-band ones for the same DM range.
 
-A balanced binary tree treats them all equally, which means the bottom-of-band cluster nodes need many more sub-DM configurations than the top-of-band ones. SDG offers an optional **imbalanced partition** where bottom-of-band clusters are smaller (fewer channels, fewer sub-DM configs needed) and top-of-band clusters are larger (more channels per cluster, but each handles a smaller relative-delay range).
+A balanced binary tree treats them all equally, which means the bottom-of-band cluster nodes need many more sub-DM configurations than the top-of-band ones. SND offers an optional **imbalanced partition** where bottom-of-band clusters are smaller (fewer channels, fewer sub-DM configs needed) and top-of-band clusters are larger (more channels per cluster, but each handles a smaller relative-delay range).
 
 This equalises per-cluster neuron counts across the band, which is helpful for hardware mapping. We tested this in `make_cluster_partition(balanced=False)` and validated channel coverage in the test suite.
 
 ### Difference 4: logarithmic-style DM grids supported natively
 
-Operational FRB pipelines use roughly logarithmic DM spacing because detection sensitivity is approximately constant per ΔDM/DM, not per ΔDM. SDG accepts an arbitrary DM grid as input and figures out the unique sub-DM patterns that grid requires at each cluster.
+Operational FRB pipelines use roughly logarithmic DM spacing because detection sensitivity is approximately constant per ΔDM/DM, not per ΔDM. SND accepts an arbitrary DM grid as input and figures out the unique sub-DM patterns that grid requires at each cluster.
 
 We provide `make_log_dm_grid()` for log-spaced DMs, `make_uniform_dm_grid()` for uniform, and `integer_delta_dm_grid()` for FDMT's natural integer-delta grid. Use any of them depending on what you want to compare.
 
@@ -151,7 +151,7 @@ We provide `make_log_dm_grid()` for log-spaced DMs, `make_uniform_dm_grid()` for
 
 The most distinctive feature, and the one that exists *only* because of neuromorphic hardware.
 
-A coarse-DM SDG plan with sparse DM trials covering the full range runs always. Several fine-DM SDG plans, each covering a small DM sub-range with dense DM trials, sit dormant. When the coarse output indicates activity in some DM region (matched-filter S/N above a configurable threshold), only the fine plan covering that DM region activates.
+A coarse-DM SND plan with sparse DM trials covering the full range runs always. Several fine-DM SND plans, each covering a small DM sub-range with dense DM trials, sit dormant. When the coarse output indicates activity in some DM region (matched-filter S/N above a configurable threshold), only the fine plan covering that DM region activates.
 
 On quiet sky, only the coarse trunk runs — neurons in the fine branches consume zero power because event-driven cores sleep when they have no input. On bursting sky, the relevant fine branch lights up briefly, then sleeps again.
 
@@ -169,25 +169,25 @@ This is genuinely impossible on GPU pipelines because conditional execution kill
 
 The honest answer:
 
-**SDG is structurally equivalent to Taylor tree on the same DM grid.** The test `test_sdg_matches_taylor` proves this — running both on identical spike inputs at multiple DMs produces identical DM-time planes to floating-point precision. So whatever Taylor tree's sensitivity is at any given S/N, SDG's is the same.
+**SND is structurally equivalent to Taylor tree on the same DM grid.** The test `test_snd_matches_taylor` proves this — running both on identical spike inputs at multiple DMs produces identical DM-time planes to floating-point precision. So whatever Taylor tree's sensitivity is at any given S/N, SND's is the same.
 
-**SDG is therefore better than FDMT-cumsum** for spike inputs, by the smearing argument above. We measured this in a previous experiment: FDMT cumsum detected at roughly 2× lower S/N than Taylor on identical injections. SDG ≡ Taylor structurally, so SDG inherits Taylor's higher sensitivity.
+**SND is therefore better than FDMT-cumsum** for spike inputs, by the smearing argument above. We measured this in a previous experiment: FDMT cumsum detected at roughly 2× lower S/N than Taylor on identical injections. SND ≡ Taylor structurally, so SND inherits Taylor's higher sensitivity.
 
-**SDG should match FDMT-no-smear** at the matched-DM-grid case. Both eliminate the smearing problem; the only differences are the per-iteration combine rule (Taylor pairs channels then sub-bands; FDMT splits sub-bands then merges), and these are arithmetically equivalent for spike inputs.
+**SND should match FDMT-no-smear** at the matched-DM-grid case. Both eliminate the smearing problem; the only differences are the per-iteration combine rule (Taylor pairs channels then sub-bands; FDMT splits sub-bands then merges), and these are arithmetically equivalent for spike inputs.
 
-The included `scripts/run_sensitivity_sweep.py` tests all four methods (Taylor, FDMT cumsum, FDMT no-smear, SDG) on identical input data using the **fair matched filter** in `reference.py` — globally-measured noise sigma applied uniformly to every trial DM, no per-row normalisation that would bias one method against another. Run it locally and you'll see:
+The included `scripts/run_sensitivity_sweep.py` tests all four methods (Taylor, FDMT cumsum, FDMT no-smear, SND) on identical input data using the **fair matched filter** in `reference.py` — globally-measured noise sigma applied uniformly to every trial DM, no per-row normalisation that would bias one method against another. Run it locally and you'll see:
 
 - All four methods detect injected pulses correctly at high S/N.
 - FDMT cumsum's detection significance is ~2× lower than the others at every S/N.
-- Taylor, FDMT no-smear, and SDG track each other closely at every S/N.
+- Taylor, FDMT no-smear, and SND track each other closely at every S/N.
 
-This is the central empirical finding: **the choice of initialisation matters more than the algorithmic family**. Cumsum smears spikes across δ rows and loses sensitivity; no-smear preserves the discrete spike location and detects at the optimal level. SDG simply commits to no-smear by design.
+This is the central empirical finding: **the choice of initialisation matters more than the algorithmic family**. Cumsum smears spikes across δ rows and loses sensitivity; no-smear preserves the discrete spike location and detects at the optimal level. SND simply commits to no-smear by design.
 
 ### What about *very* low S/N?
 
 The detection threshold of any of these algorithms on spike-encoded inputs is set by the **encoder's signal loss**, not the dedispersion algorithm. The delta encoder at threshold=1.0σ keeps roughly the upper 16% of the signal samples, which already discards most of the signal in low-S/N regimes. To detect pulses below S/N ~10, you would want a more sophisticated encoder — graded encoding (which we provide as `graded_encode`), surrogate-gradient-trained learnable encoders, or coherent dedispersion before encoding.
 
-Within the constraints of binary spike encoding, SDG matches the best available algorithm (Taylor or FDMT no-smear) at every S/N. Whether that's enough for your science case depends on the science case.
+Within the constraints of binary spike encoding, SND matches the best available algorithm (Taylor or FDMT no-smear) at every S/N. Whether that's enough for your science case depends on the science case.
 
 ---
 
@@ -211,7 +211,7 @@ In `Instrument`:
 - `t_total_ms`: must be long enough to contain the dispersed pulse at the maximum DM you search. For DM=300 at Northern Cross parameters, you need at least ~2 seconds.
 - `f_centre_mhz`, `bw_mhz`, `dt_ms`: instrument parameters; defaults are Northern Cross.
 
-In `SDGPlan`:
+In `SNDPlan`:
 - `cluster_partition`: pass a custom partition from `make_cluster_partition` for non-default cluster sizes or imbalanced clustering.
 - `dm_grid`: pass any 1-D array of trial DMs.
 
@@ -231,8 +231,8 @@ In `run_sensitivity_sweep.py`:
 ## Performance
 
 On a modern laptop (Apple M2 Pro / Intel i7), with default `n_chan=512`, `t_total_ms=600`:
-- Plan build: SDG and Taylor ~10s each at 1175-DM grid; FDMT ~0.05s.
-- One forward pass: SDG ~0.3s, Taylor ~0.5s, FDMT ~0.1s, FDMT-cumsum ~0.2s.
+- Plan build: SND and Taylor ~10s each at 1175-DM grid; FDMT ~0.05s.
+- One forward pass: SND ~0.3s, Taylor ~0.5s, FDMT ~0.1s, FDMT-cumsum ~0.2s.
 - Full sensitivity sweep (5 SNR × 5 realisations × 4 methods, with subprocess startup): ~10–20 minutes.
 - Activity gating demo: ~1 minute.
 
@@ -254,7 +254,7 @@ This package is the result of a sequence of experiments that started with portin
 3. **Investigate why.** The FDMT cumulative-sum initialisation, optimal for continuous filterbank power, smears single spikes across δ rows for binary inputs.
 4. **Try FDMT with no-smear init.** Closes the sensitivity gap.
 5. **Realise both Taylor and FDMT were designed for substrates of their era.** Neither makes optimal use of programmable per-synapse delays, multicast routing, or activity-driven sleep.
-6. **Design SDG.** Configurable cluster size, imbalanced clustering, log-DM grids, no smearing, activity gating. Each feature exists because the hardware demanded it or the experiment found it.
+6. **Design SND.** Configurable cluster size, imbalanced clustering, log-DM grids, no smearing, activity gating. Each feature exists because the hardware demanded it or the experiment found it.
 
 The methods paper writes itself once you have all the pieces above with experimental support. Each design choice has both a positive justification (here's what it gives us) and a negative one (here's the failure mode it avoids, with a measurement). That's the structure of a good methods paper, and this package is the supporting code.
 
@@ -264,11 +264,11 @@ The methods paper writes itself once you have all the pieces above with experime
 
 The architecture is intentionally small. If you want to:
 
-- **Try a different cluster partition**: write a function that returns a list of `(c_start, c_end)` tuples and pass it to `SDGPlan`.
+- **Try a different cluster partition**: write a function that returns a list of `(c_start, c_end)` tuples and pass it to `SNDPlan`.
 - **Try a different DM grid**: pass any monotonic 1-D array as `dm_grid`.
-- **Add a new dedispersion algorithm**: copy `sdg.py` as a template and replace `run_sdg`. Match the (n_dm, n_t) output shape with `np.nan` for invalid samples.
+- **Add a new dedispersion algorithm**: copy `snd.py` as a template and replace `run_snd`. Match the (n_dm, n_t) output shape with `np.nan` for invalid samples.
 - **Add a new encoder**: add a function to `encoders.py`. The downstream code only requires that it returns `(n_chan, n_samples)` arrays.
-- **Add binary-mode propagation**: this is non-trivial — the compounding-sparsity problem applies — but the place to hook it in is the run functions in `taylor.py`, `fdmt.py`, and `sdg.py`. Each iteration's output would be thresholded with calibrated thresholds. See the previous experiments documented in the methods paper.
+- **Add binary-mode propagation**: this is non-trivial — the compounding-sparsity problem applies — but the place to hook it in is the run functions in `taylor.py`, `fdmt.py`, and `snd.py`. Each iteration's output would be thresholded with calibrated thresholds. See the previous experiments documented in the methods paper.
 
 ---
 
@@ -279,7 +279,7 @@ Run `pytest tests/` from the package root. The test suite covers:
 - DM grid construction (monotonicity, zero-DM start)
 - Zero-DM correctness for all four algorithms (must match direct dedispersion exactly)
 - Non-zero DM correctness for Taylor (must match direct dedispersion at every trial DM)
-- SDG-Taylor structural equivalence (identical DM-time planes)
+- SND-Taylor structural equivalence (identical DM-time planes)
 - The smearing finding: cumsum init replicates a single spike across `δ+1` time bins, no-smear preserves the spike's discrete location
 - Imbalanced cluster partition channel coverage
 - All plans produce non-zero neuron and synapse counts
@@ -292,7 +292,7 @@ All 10 tests pass in about 1 second.
 
 - **The fair matched filter uses a globally-estimated noise sigma**, measured via MAD on a separate noise-only run. This is the right thing for cross-algorithm comparison but isn't quite what an operational pipeline would use (which would estimate sigma per-row from buffered noise statistics). The choice doesn't affect the relative ordering of methods.
 - **The activity-gating threshold is matched-filter S/N units, not the raw coarse-output amplitude.** This is more principled than the raw-amplitude threshold I tried first but adds the cost of an extra matched-filter step on the coarse output. On real hardware this would be the LIF detection neurons firing — essentially free.
-- **The DM grid for the FDMT plan is the integer-δ grid by construction.** When comparing FDMT to Taylor/SDG, we use the same grid for everyone. When comparing FDMT to itself across its two init modes, the grid is identical so the only difference is the smearing.
+- **The DM grid for the FDMT plan is the integer-δ grid by construction.** When comparing FDMT to Taylor/SND, we use the same grid for everyone. When comparing FDMT to itself across its two init modes, the grid is identical so the only difference is the smearing.
 - **Test scope is correctness, not performance.** The tests don't measure compute usage or sensitivity — those are in the demo scripts.
 
 ---

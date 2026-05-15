@@ -1,4 +1,4 @@
-"""Run the streaming SDG pipeline on a SIGPROC filterbank file.
+"""Run the streaming SND pipeline on a SIGPROC filterbank file.
 
 Usage:
     python scripts/run_pipeline_on_fil.py <input.fil> <output.cand> [options]
@@ -8,7 +8,7 @@ Options:
     --threshold X         Detection threshold in matched-filter S/N (default 6.0)
     --encoder-thr X       Encoder threshold in sigma (default 1.0)
     --chunk-samples N     Chunk size in samples (default 8 * max_sweep)
-    --cluster-size N      SDG cluster size (default 4)
+    --cluster-size N      SND cluster size (default 4)
     --boxcar-smearing X   DM-scaled MF smearing factor (default 0.1)
     --dm-grid-from-file   Use the DM grid from another .cand file (e.g. Heimdall)
     --print-dm-grid       Print the DM grid used and exit
@@ -97,7 +97,7 @@ def main():
                              "'thermo' = thermometer code, 5 binary streams at 0–1σ summed; "
                              "'float' = full z-score float (sensitivity ceiling, no power savings)")
     parser.add_argument("--graded-cap", type=int, default=0, metavar="N",
-                        help="Graded tree mode (mode B): each SDG node emits min(sum, N) as an "
+                        help="Graded tree mode (mode B): each SND node emits min(sum, N) as an "
                              "integer count; 0 (default) = disabled. Use 15 for 4-bit graded mode. "
                              "Mutually exclusive with --leaf-threshold/--internal-threshold.")
     parser.add_argument("--leaf-threshold", type=int, default=0, metavar="K",
@@ -245,7 +245,7 @@ def main():
             power_tracker=power_tracker,
         )
     else:
-        print(f"  Building SDG plan (cluster size {args.cluster_size}, "
+        print(f"  Building SND plan (cluster size {args.cluster_size}, "
               f"branching factor {args.branching_factor})...")
         config = StreamingPipelineConfig(
             instrument=instr,
@@ -264,8 +264,8 @@ def main():
             dm_cluster_radius=16,
             t_cluster_radius=64,
         )
-        print(f"  SDG plan: {config.sdg_plan.total_neurons()} neurons, "
-              f"{config.sdg_plan.total_synapses()} synapses "
+        print(f"  SND plan: {config.snd_plan.total_neurons()} neurons, "
+              f"{config.snd_plan.total_synapses()} synapses "
               f"(built in {time.time()-t0:.1f}s)")
 
         t0 = time.time()

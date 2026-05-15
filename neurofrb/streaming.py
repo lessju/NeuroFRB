@@ -1,4 +1,4 @@
-"""Chunked SDG processing for filterbank data, with Heimdall-format candidate output.
+"""Chunked SND processing for filterbank data, with Heimdall-format candidate output.
 
 Processes a filterbank stream in time chunks of a configurable size, with
 each chunk overlapping the previous by enough samples to dedisperse the
@@ -29,8 +29,8 @@ from .instrument import Instrument, channel_delays_samples
 from .encoders import encode
 from .matched_filters import boxcar_matched_filter_dm_scaled_fast
 from .rfi import preprocess_filterbank
-from .sdg import SDGPlan
-from neurofrb.cython.sdg import run_sdg
+from .snd import SNDPlan
+from neurofrb.cython.snd import run_snd
 
 
 @dataclass
@@ -50,7 +50,7 @@ class Candidate:
 
 @dataclass
 class StreamingPipelineConfig:
-    """Configuration for the streaming SDG pipeline."""
+    """Configuration for the streaming SND pipeline."""
     instrument: Instrument
     dm_grid: np.ndarray
     chunk_samples: int = 8000
@@ -64,17 +64,17 @@ class StreamingPipelineConfig:
     boxcar_smearing_factor: float = 0.1
     cluster_size: int = 4
     branching_factor: int = 4
-    sdg_plan: SDGPlan | None = field(default=None)
+    snd_plan: SNDPlan | None = field(default=None)
     noise_sigma: float | None = None  # if None, measured per-chunk
     binary_noise_floor: float = 0.15  # sigma floor for sparse binary dm_planes
 
     def __post_init__(self):
-        if self.sdg_plan is None:
-            from .sdg import make_cluster_partition
+        if self.snd_plan is None:
+            from .snd import make_cluster_partition
             partition = make_cluster_partition(
                 self.instrument.n_chan, self.cluster_size, balanced=True,
             )
-            self.sdg_plan = SDGPlan(self.instrument, self.dm_grid,
+            self.snd_plan = SNDPlan(self.instrument, self.dm_grid,
                                     cluster_partition=partition,
                                     branching_factor=self.branching_factor)
         # Maximum dispersive sweep across the band (defines required overlap)
@@ -176,7 +176,7 @@ def process_filterbank_stream(
     zero_dm_threshold_sigma: float | None = None,
     power_tracker=None,
 ) -> list:
-    """Run the SDG pipeline on a streaming filterbank, return all candidates.
+    """Run the SND pipeline on a streaming filterbank, return all candidates.
 
     sigproc_reader is a SigprocReader instance. The reader's instrument
     parameters should match config.instrument (we do not re-validate this
@@ -192,7 +192,7 @@ def process_filterbank_stream(
 
     if power_tracker is not None:
         from .multirate import history_buffer_bytes as _history_buffer_bytes
-        _, _, hist_bytes = _history_buffer_bytes(config.sdg_plan, config.instrument.n_chan)
+        _, _, hist_bytes = _history_buffer_bytes(config.snd_plan, config.instrument.n_chan)
         power_tracker.record_dram_buffer("History", hist_bytes, config.instrument.dt_ms)
 
     all_candidates = []
@@ -219,13 +219,13 @@ def process_filterbank_stream(
                 config.instrument.n_chan, config.instrument.dt_ms,
             )
 
-        # Run SDG
-        plane = run_sdg(spikes, config.sdg_plan,
+        # Run SND
+        plane = run_snd(spikes, config.snd_plan,
                         leaf_threshold=config.leaf_threshold,
                         internal_threshold=config.internal_threshold,
                         graded_cap=config.graded_cap,
                         power_tracker=power_tracker,
-                        stage_prefix="SDG")
+                        stage_prefix="SND")
         del spikes
 
         if power_tracker is not None:

@@ -121,11 +121,22 @@ def boxcar_matched_filter_dm_scaled_fast(
         base_widths: tuple[int, ...] = (1, 2, 4, 8),
         smearing_factor: float = 0.1,
         noise_sigma: float | None = None,
+        noise_floor: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Matched filter where boxcar widths grow with DM, heavily optimized via Cython.
 
     Returns (snr_plane, best_width_plane) where best_width_plane[k, t] is the
     boxcar width in samples that produced the peak SNR at that (DM, time) pixel.
+
+    noise_floor:
+      Lower bound on the per-row sigma used in the SNR denominator.  For
+      binary/sparse dm_planes (leaf_threshold > 0 or internal_threshold > 0)
+      the natural per-row sigma is ~sqrt(p) << 1, making isolated single-fire
+      events appear as high-SNR detections.  Setting noise_floor=0.15 (a
+      typical value for binary mode) ensures a single fire in the widest
+      boxcar window gives SNR < 1, while real FRB clusters (many fires) still
+      produce large SNR well above any reasonable threshold.
+      0.0 (default) disables the floor — pure per-row statistics used.
     """
     from neurofrb.cython.matched_filters import run_matched_filter_cython
     from .instrument import K_DM
@@ -158,7 +169,7 @@ def boxcar_matched_filter_dm_scaled_fast(
     # Create valid mask once in Python to avoid fast-math NaN issues in C
     valid_mask = (~np.isnan(dm_plane)).astype(np.uint8)
 
-    return run_matched_filter_cython(dm_plane, valid_mask, row_widths, noise_sigma_val)
+    return run_matched_filter_cython(dm_plane, valid_mask, row_widths, noise_sigma_val, float(noise_floor))
 
 
 def measure_noise_sigma(noise_dm_plane: np.ndarray) -> float:

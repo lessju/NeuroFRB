@@ -27,9 +27,9 @@ import numpy as np
 
 from .instrument import Instrument, channel_delays_samples
 from .encoders import encode
-from .matched_filters import boxcar_matched_filter_dm_scaled
+from .matched_filters import boxcar_matched_filter_dm_scaled_fast
 from .rfi import preprocess_filterbank
-from .sdg import SDGPlan # , run_sdg
+from .sdg import SDGPlan
 from neurofrb.cython.sdg import run_sdg
 
 
@@ -56,6 +56,9 @@ class StreamingPipelineConfig:
     chunk_samples: int = 8000
     encoder_threshold: float = 1.0
     encode_mode: str = "delta"
+    leaf_threshold: int = 0
+    internal_threshold: int = 0
+    graded_cap: int = 0
     detection_threshold: float = 6.0
     boxcar_widths_base: tuple = (1, 2, 4, 8)
     boxcar_smearing_factor: float = 0.1
@@ -63,6 +66,7 @@ class StreamingPipelineConfig:
     branching_factor: int = 4
     sdg_plan: SDGPlan | None = field(default=None)
     noise_sigma: float | None = None  # if None, measured per-chunk
+    binary_noise_floor: float = 0.15  # sigma floor for sparse binary dm_planes
 
     def __post_init__(self):
         if self.sdg_plan is None:
@@ -170,6 +174,7 @@ def process_filterbank_stream(
     zero_dm: bool = True,
     channel_flag_sigma: float = 5.0,
     zero_dm_threshold_sigma: float | None = None,
+    power_tracker=None,
 ) -> list:
     """Run the SDG pipeline on a streaming filterbank, return all candidates.
 
@@ -184,6 +189,11 @@ def process_filterbank_stream(
         raise ValueError(
             f"chunk_samples={chunk_samples} insufficient for overlap={overlap}"
         )
+
+    if power_tracker is not None:
+        from .multirate import history_buffer_bytes as _history_buffer_bytes
+        _, _, hist_bytes = _history_buffer_bytes(config.sdg_plan, config.instrument.n_chan)
+        power_tracker.record_dram_buffer("History", hist_bytes, config.instrument.dt_ms)
 
     all_candidates = []
     chunk_idx = 0
@@ -203,17 +213,39 @@ def process_filterbank_stream(
         # Encode -> spike raster
         spikes = encode(spec, mode=config.encode_mode, threshold=config.encoder_threshold)
 
+        if power_tracker is not None:
+            power_tracker.record(
+                "Encoder", spikes,
+                config.instrument.n_chan, config.instrument.dt_ms,
+            )
+
         # Run SDG
-        from neurofrb.cython.sdg import run_sdg
-        plane = run_sdg(spikes, config.sdg_plan)
+        plane = run_sdg(spikes, config.sdg_plan,
+                        leaf_threshold=config.leaf_threshold,
+                        internal_threshold=config.internal_threshold,
+                        graded_cap=config.graded_cap,
+                        power_tracker=power_tracker,
+                        stage_prefix="SDG")
         del spikes
 
+        if power_tracker is not None:
+            n_boxcar = len(config.boxcar_widths_base)
+            n_dm = len(config.dm_grid)
+            mf_spikes = int(np.count_nonzero(plane)) * n_boxcar
+            mf_neuron_ts = n_dm * n_boxcar * plane.shape[1]
+            power_tracker.record_counts(
+                "MF", mf_spikes, mf_neuron_ts,
+                n_dm * n_boxcar, config.instrument.dt_ms,
+            )
+
         # Matched filter — returns (snr_plane, best_width_plane)
-        from neurofrb.matched_filters import boxcar_matched_filter_dm_scaled_fast
+        binary_mode = config.leaf_threshold > 0 or config.internal_threshold > 0
         mf, best_w = boxcar_matched_filter_dm_scaled_fast(
             plane, config.dm_grid, config.instrument,
             base_widths=config.boxcar_widths_base,
-            smearing_factor=config.boxcar_smearing_factor, noise_sigma=config.noise_sigma
+            smearing_factor=config.boxcar_smearing_factor,
+            noise_sigma=config.noise_sigma,
+            noise_floor=config.binary_noise_floor if binary_mode else 0.0,
         )
         del plane
 

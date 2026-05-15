@@ -1,10 +1,18 @@
-"""neurofrb: spike-based FRB dedispersion algorithms.
+"""neurofrb: spike-based FRB dedispersion on neuromorphic hardware.
 
-Provides three SNN dedispersion algorithms for comparison:
-    - Taylor tree (taylor.py)
-    - FDMT (fdmt.py)
-    - SDG: Sparse Delay-line Graph (sdg.py) — the new SNN-optimal algorithm
-Plus reference utilities (reference.py) and synthetic data (synthetic.py).
+Core pipeline:
+    SigprocReader → preprocess_filterbank → encode → run_sdg
+    → boxcar_matched_filter_dm_scaled_fast → Candidate list
+
+Key classes:
+    MultiRateOrchestrator — multi-band (time-scrunching) pipeline
+    StreamingPipelineConfig — single-rate streaming pipeline
+    SDGPlan — pre-computed tree structure for SDG dedispersion
+    Instrument — telescope / filterbank parameters
+
+Reference algorithms (for comparison):
+    TaylorPlan / run_taylor — Taylor tree dedispersion
+    FDMTPlan   / run_fdmt   — FDMT dedispersion
 """
 
 from .instrument import (
@@ -45,6 +53,7 @@ from .streaming import (
     write_candidates_cand_format,
     read_candidates_cand_format,
 )
+from .power import PowerTracker, StageFireStats, PowerModel, GpuReference
 from .multirate import (
     MultiRateOrchestrator,
     ScrunchBand,

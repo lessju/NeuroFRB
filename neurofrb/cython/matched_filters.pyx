@@ -6,7 +6,8 @@ def run_matched_filter_cython(
         cnp.ndarray[cnp.float32_t, ndim=2] dm_plane,
         cnp.ndarray[cnp.uint8_t, ndim=2] valid_mask,
         list row_widths,
-        float noise_sigma_input
+        float noise_sigma_input,
+        float noise_floor,
 ):
     """O(N) Cumulative Sum replacement for np.convolve boxcar filtering.
 
@@ -57,6 +58,11 @@ def run_matched_filter_cython(
         else:
             # Fast variance calculation: E[x^2] - (E[x])^2
             sigma = sqrt(fmax(0.0, (sum_x2 / valid_count) - (mu * mu))) + 1e-9
+            # For binary/sparse planes the natural sigma is tiny (~sqrt(p)),
+            # making isolated single-fire events appear as high-SNR detections.
+            # Floor sigma so that a single fire in the largest boxcar gives SNR < threshold.
+            if noise_floor > 0.0:
+                sigma = fmax(sigma, noise_floor)
 
         # 2. Extract Boxcar sums in O(1) time per pixel per width
         for w_idx in range(widths.shape[0]):

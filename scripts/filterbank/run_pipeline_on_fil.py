@@ -39,6 +39,9 @@ from neurofrb import (
     channel_delays_samples,
     MultiRateOrchestrator,
     process_filterbank_stream_multirate,
+    PowerTracker,
+    PowerModel,
+    GpuReference,
 )
 from neurofrb.instrument import heimdall_dm_grid
 from neurofrb.multirate import auto_scrunch_bands, manual_scrunch_bands, temporal_coincidence_veto
@@ -93,6 +96,19 @@ def main():
                              "'iaf' = integrate-and-fire, accumulates sub-threshold signal; "
                              "'thermo' = thermometer code, 5 binary streams at 0–1σ summed; "
                              "'float' = full z-score float (sensitivity ceiling, no power savings)")
+    parser.add_argument("--graded-cap", type=int, default=0, metavar="N",
+                        help="Graded tree mode (mode B): each SDG node emits min(sum, N) as an "
+                             "integer count; 0 (default) = disabled. Use 15 for 4-bit graded mode. "
+                             "Mutually exclusive with --leaf-threshold/--internal-threshold.")
+    parser.add_argument("--leaf-threshold", type=int, default=0, metavar="K",
+                        help="Binary tree mode (mode A): each leaf cluster emits 1 "
+                             "if the sum of its C channel inputs >= K, else 0. "
+                             "0 (default) = disabled. For C=4: K=1 passes any single fired channel.")
+    parser.add_argument("--internal-threshold", type=int, default=0, metavar="K",
+                        help="Binary tree mode (mode A): each internal node emits 1 "
+                             "if its accumulated input sum >= K, else 0. "
+                             "0 (default) = disabled. "
+                             "For B=8: K=5 strongly suppresses noise cascade while preserving signal.")
     parser.add_argument("--scrunch-factors", type=int, nargs="+", default=None,
                         metavar="S",
                         help="Explicit scrunch factors (powers of 2). "
@@ -110,6 +126,24 @@ def main():
                              "Lower values admit narrow high-DM pulses that span only 1-3 "
                              "scrunched time bins; the SNR threshold remains the primary "
                              "false-positive guard. (default: 10)")
+    parser.add_argument("--energy-per-spike", type=float, default=10.0,
+                        metavar="PJ",
+                        help="Energy per spike event in pJ for power estimation "
+                             "(default: 10.0 pJ — SpiNNaker 2 / Loihi 2 lower bound). "
+                             "Set to 0 to skip the power report.")
+    parser.add_argument("--gpu-reference", default="heimdall_rtx6000ada",
+                        choices=["heimdall_rtx6000ada", "none"],
+                        help="GPU reference for power comparison in the report. "
+                             "'heimdall_rtx6000ada' = measured RTX 6000 Ada / Heimdall on 130s file. "
+                             "'none' = skip GPU comparison. (default: heimdall_rtx6000ada)")
+    parser.add_argument("--binary-noise-floor", type=float, default=0.15,
+                        metavar="F",
+                        help="Per-row sigma floor for binary intermediate mode "
+                             "(leaf_threshold > 0 or internal_threshold > 0). "
+                             "Prevents isolated single-fire noise events from exceeding "
+                             "the detection threshold: with F=0.15 a lone fire in a "
+                             "W=64 window gives SNR≈0.8 while a real FRB cluster gives "
+                             "SNR≈20. Ignored in graded/float mode. (default: 0.15)")
     # RFI mitigation
     parser.add_argument("--zero-dm", action="store_true",
                         help="Enable full zero-DM subtraction (unconditionally removes "
@@ -166,6 +200,8 @@ def main():
             f"unique stride per chunk: "
             f"{args.chunk_samples - max_sweep - 100} samples")
 
+    power_tracker = PowerTracker() if args.energy_per_spike > 0 else None
+
     t0 = time.time()
     if args.multi_rate:
         print(f"  Building multi-rate orchestrator "
@@ -181,12 +217,16 @@ def main():
             branching_factor=args.branching_factor,
             encoder_threshold=args.encoder_thr,
             encode_mode=args.encode_mode,
+            leaf_threshold=args.leaf_threshold,
+            internal_threshold=args.internal_threshold,
+            graded_cap=args.graded_cap,
             detection_threshold=args.threshold,
             boxcar_widths_base=(1, 2, 4, 8, 16, 32, 64, 128, 256, 512),
             boxcar_smearing_factor=args.boxcar_smearing,
             dm_cluster_radius=16,
             t_cluster_radius=64,
             minimum_members=args.minimum_members,
+            binary_noise_floor=args.binary_noise_floor,
         )
         orchestrator.resource_summary(verbose=True)
         print(f"  Built in {time.time()-t0:.1f}s")
@@ -200,8 +240,9 @@ def main():
             zero_dm=zero_dm_active,
             channel_flag_sigma=args.channel_flag_sigma,
             veto_window_ms=args.veto_window_ms,
-            veto_min_dm_index_span=args.veto_min_dm_span,
+            veto_min_dm_span_pc=args.veto_min_dm_span,
             zero_dm_threshold_sigma=args.zero_dm_threshold,
+            power_tracker=power_tracker,
         )
     else:
         print(f"  Building SDG plan (cluster size {args.cluster_size}, "
@@ -212,6 +253,9 @@ def main():
             chunk_samples=args.chunk_samples,
             encoder_threshold=args.encoder_thr,
             encode_mode=args.encode_mode,
+            leaf_threshold=args.leaf_threshold,
+            internal_threshold=args.internal_threshold,
+            graded_cap=args.graded_cap,
             detection_threshold=args.threshold,
             boxcar_widths_base=(1, 2, 4, 8),
             boxcar_smearing_factor=args.boxcar_smearing,
@@ -231,14 +275,21 @@ def main():
             zero_dm=zero_dm_active,
             channel_flag_sigma=args.channel_flag_sigma,
             zero_dm_threshold_sigma=args.zero_dm_threshold,
+            power_tracker=power_tracker,
         )
         candidates = temporal_coincidence_veto(
             candidates,
             window_ms=args.veto_window_ms,
-            min_dm_index_span=args.veto_min_dm_span,
+            min_dm_span_pc=args.veto_min_dm_span,
         )
     elapsed = time.time() - t0
     print(f"\nFound {len(candidates)} candidates in {elapsed:.1f}s")
+
+    if power_tracker is not None:
+        model = PowerModel(energy_spike_pj=args.energy_per_spike)
+        gpu_ref = (GpuReference.heimdall_rtx6000ada_130s()
+                   if args.gpu_reference == "heimdall_rtx6000ada" else None)
+        print(power_tracker.full_report(model, gpu_ref=gpu_ref))
 
     write_candidates_cand_format(candidates, args.output_cand)
     print(f"Wrote candidates to {args.output_cand}")

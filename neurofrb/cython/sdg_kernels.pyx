@@ -6,27 +6,47 @@ def run_cluster_layer_cython(
         cnp.ndarray[cnp.float32_t, ndim=2] spike_padded,
         cnp.ndarray[cnp.int64_t, ndim=2] patterns_arr,
         int c_start,
-        int n_t
+        int n_t,
+        int binary_threshold=0,
+        int graded_cap=0,
 ):
+    """Accumulate C channel spikes for each DM config.
+
+    Modes (mutually exclusive; binary_threshold takes priority):
+      binary_threshold > 0 : emit 1.0 if sum >= binary_threshold, else 0.0
+      graded_cap > 0       : emit min(sum, graded_cap) as integer count
+      both == 0            : emit raw float32 sum (float mode)
+    """
     cdef int n_configs = patterns_arr.shape[0]
     cdef int W = patterns_arr.shape[1]
     cdef cnp.ndarray[cnp.float32_t, ndim=2] out = np.zeros((n_configs, n_t), dtype=np.float32)
 
     cdef int k, ci, t, shift
+    cdef float v
     for k in range(n_configs):
         for ci in range(W):
             shift = patterns_arr[k, ci]
             for t in range(n_t):
                 out[k, t] += spike_padded[c_start + ci, t + shift]
+        if binary_threshold > 0:
+            for t in range(n_t):
+                out[k, t] = 1.0 if out[k, t] >= binary_threshold else 0.0
+        elif graded_cap > 0:
+            for t in range(n_t):
+                v = out[k, t]
+                if v > graded_cap:
+                    out[k, t] = <float>graded_cap
     return out
 
 def combine_node_cython(
         list prev_nodes,
-        list prev_lengths,  # NEW: List of 1D arrays containing valid lengths
+        list prev_lengths,
         cnp.ndarray[cnp.intp_t, ndim=1] child_indices_arr,
         cnp.ndarray[cnp.intp_t, ndim=2] child_cids_arr,
         cnp.ndarray[cnp.intp_t, ndim=2] child_shifts_arr,
-        int n_out_configs
+        int n_out_configs,
+        int binary_threshold=0,
+        int graded_cap=0,
 ):
     cdef int n_children = child_indices_arr.shape[0]
     if n_children == 0 or n_out_configs == 0:
@@ -35,6 +55,7 @@ def combine_node_cython(
     cdef cnp.ndarray[cnp.int32_t, ndim=1] out_lengths = np.zeros(n_out_configs, dtype=np.int32)
 
     cdef int cid, ci, c_idx, c_cid, shift, t, max_t, child_len, actual_max_nt
+    cdef float v
     cdef cnp.ndarray[cnp.float32_t, ndim=2] child_data
     cdef cnp.ndarray[cnp.int32_t, ndim=1] child_lens
 
@@ -63,7 +84,7 @@ def combine_node_cython(
 
     cdef cnp.ndarray[cnp.float32_t, ndim=2] out = np.zeros((n_out_configs, actual_max_nt), dtype=np.float32)
 
-    # Second pass: accumulate.
+    # Second pass: accumulate, then threshold per config if binary mode is active.
     for cid in range(n_out_configs):
         max_t = out_lengths[cid]
         if max_t > 0:
@@ -75,5 +96,14 @@ def combine_node_cython(
 
                 for t in range(max_t):
                     out[cid, t] += child_data[c_cid, t + shift]
+
+            if binary_threshold > 0:
+                for t in range(max_t):
+                    out[cid, t] = 1.0 if out[cid, t] >= binary_threshold else 0.0
+            elif graded_cap > 0:
+                for t in range(max_t):
+                    v = out[cid, t]
+                    if v > graded_cap:
+                        out[cid, t] = <float>graded_cap
 
     return out, out_lengths

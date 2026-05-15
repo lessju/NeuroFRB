@@ -163,13 +163,13 @@ def preprocess_filterbank(
 
     Order of operations
     -------------------
-    1. Flag persistently bad channels over the full chunk (high-variance outliers).
-    2. Replace flagged channels with the per-time mean of surviving channels.
-    3. If window_size > 0, flag (channel, sub-window) pairs that are outliers
+    1. Flag persistently bad channels over the full chunk (high-variance outliers);
+       replace them with the per-time mean of surviving channels.
+    2. If window_size > 0, flag (channel, sub-window) pairs that are outliers
        within each sub-window — catching short-duration RFI and saturation events
        that are invisible to the global variance test.  Replace flagged cells with
        the per-time mean of clean channels in that sub-window.
-    4. Optionally apply zero-DM mitigation after channel masking:
+    3. Optionally apply zero-DM mitigation after channel masking:
        - zero_dm=True, zero_dm_threshold_sigma=None : full zero-DM subtraction
          (unconditionally removes mean-across-channels at every sample).
        - zero_dm=True, zero_dm_threshold_sigma=N   : thresholded zero-DM —
@@ -194,7 +194,8 @@ def preprocess_filterbank(
     clean = spec.copy()
     n_chan, n_t = spec.shape
 
-    # Step 1: whole-chunk channel flagging
+    # Step 1: whole-chunk channel flagging; replace flagged channels with
+    # the per-time mean of surviving channels.
     bad_1d = np.zeros(n_chan, dtype=bool)
     if channel_flag_sigma > 0:
         bad_1d = flag_channels(clean, threshold_sigma=channel_flag_sigma)
@@ -204,7 +205,7 @@ def preprocess_filterbank(
 
     bad_mask = np.broadcast_to(bad_1d[:, np.newaxis], (n_chan, n_t)).copy()
 
-    # Step 3: windowed flagging for transient RFI / saturation
+    # Step 2: windowed flagging for transient RFI / saturation
     if window_size > 0 and channel_flag_sigma > 0:
         win_mask = flag_channels_windowed(clean, window_size,
                                           threshold_sigma=channel_flag_sigma)
@@ -219,6 +220,7 @@ def preprocess_filterbank(
             clean[bad_in_win, t0:t1] = good_mean
         bad_mask |= win_mask
 
+    # Step 3: zero-DM mitigation (runs after channel masking)
     if zero_dm:
         if zero_dm_threshold_sigma is not None:
             clean = thresholded_zero_dm_filter(clean, threshold_sigma=zero_dm_threshold_sigma)

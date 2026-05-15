@@ -10,6 +10,29 @@ then operate on a stack of streams instead of a single binary one.
 import numpy as np
 
 
+def _robust_z_score(spec: np.ndarray) -> np.ndarray:
+    """Per-channel z-score using two-pass sigma-clipping.
+
+    Filterbank data is non-Gaussian (power/chi-squared distribution with a
+    heavy right tail from RFI).  A single mean/std pass inflates the noise
+    estimate and allows outliers to clear the threshold spuriously.
+
+    Two-pass approach:
+      1. Compute initial mean and std.
+      2. Clip each channel to ±5 initial σ (removes heavy-tail outliers).
+      3. Recompute mean and std on the clipped array for a robust estimate.
+      4. Apply to the *original* (unclipped) data.
+
+    Cost: ~2× that of a single mean/std pass. Much cheaper than a full sort.
+    """
+    mu  = spec.mean(axis=1, keepdims=True)
+    sg  = spec.std(axis=1, keepdims=True) + 1e-6
+    clipped = np.clip(spec, mu - 5.0 * sg, mu + 5.0 * sg)
+    mu2 = clipped.mean(axis=1, keepdims=True)
+    sg2 = clipped.std(axis=1, keepdims=True) + 1e-6
+    return (spec - mu2) / sg2
+
+
 def float_encode(spec: np.ndarray) -> np.ndarray:
     """Per-channel z-score normalisation with no thresholding.
 
@@ -18,23 +41,19 @@ def float_encode(spec: np.ndarray) -> np.ndarray:
     encoding loses. Use for sensitivity benchmarking or when neuromorphic
     hardware constraints do not apply.
     """
-    mean = spec.mean(axis=1, keepdims=True)
-    std  = spec.std(axis=1, keepdims=True) + 1e-6
-    return ((spec - mean) / std).astype(np.float32)
+    return _robust_z_score(spec).astype(np.float32)
 
 
 def delta_encode(spec: np.ndarray, threshold: float = 1.0) -> np.ndarray:
     """Per-channel z-score thresholding -> binary spike raster.
 
-    Each channel is normalised to zero mean and unit standard deviation across
-    its time axis, then thresholded. Output shape matches input.
+    Each channel is normalised using robust sigma-clipping (see _robust_z_score),
+    then thresholded. Output shape matches input.
 
     threshold is in units of standard deviations. A value of 1.0 keeps roughly
     16% of samples; 1.5 keeps 7%; 2.0 keeps 2.5%.
     """
-    mean = spec.mean(axis=1, keepdims=True)
-    std = spec.std(axis=1, keepdims=True) + 1e-6
-    z = (spec - mean) / std
+    z = _robust_z_score(spec)
     return (z > threshold).astype(np.float32)
 
 
@@ -60,9 +79,7 @@ def iaf_encode(
     φ(0) ≈ 0.40σ, so firing rate ≈ 0.40/threshold.  threshold=3.0 gives ~0.13
     fires/sample (similar to delta at 1σ threshold); threshold=2.0 gives ~0.20.
     """
-    mean = spec.mean(axis=1, keepdims=True)
-    std  = spec.std(axis=1, keepdims=True) + 1e-6
-    z = (spec - mean) / std                        # (n_chan, n_t)
+    z = _robust_z_score(spec)
 
     n_chan, n_t = z.shape
     out = np.zeros((n_chan, n_t), dtype=np.float32)
@@ -108,9 +125,7 @@ def graded_encode(
     above the threshold get values 1..2^n_bits-1, scaled by how far above the
     threshold they are. Useful for graded-spike experiments.
     """
-    mean = spec.mean(axis=1, keepdims=True)
-    std = spec.std(axis=1, keepdims=True) + 1e-6
-    z = (spec - mean) / std
+    z = _robust_z_score(spec)
     excess = np.clip(z - threshold, 0, None)
     max_val = 2**n_bits - 1
     quantised = np.clip(np.floor(excess * max_val / 5.0), 0, max_val)
@@ -127,9 +142,7 @@ def multi_threshold_encode(
     excursion fires only the 1σ stream. The streams add information about
     pulse strength without losing the binary-spike property.
     """
-    mean = spec.mean(axis=1, keepdims=True)
-    std = spec.std(axis=1, keepdims=True) + 1e-6
-    z = (spec - mean) / std
+    z = _robust_z_score(spec)
     out = np.stack([(z > thr).astype(np.float32) for thr in thresholds], axis=0)
     return out
 
@@ -161,9 +174,7 @@ def multi_rate_encode(
                 np.convolve(spec[c], kernel, mode="same")
                 for c in range(spec.shape[0])
             ])
-        mean = integrated.mean(axis=1, keepdims=True)
-        std = integrated.std(axis=1, keepdims=True) + 1e-6
-        z = (integrated - mean) / std
+        z = _robust_z_score(integrated)
         out_streams.append((z > threshold).astype(np.float32))
     return np.stack(out_streams, axis=0)
 
@@ -179,8 +190,8 @@ def combined_multi_feature_encode(
     Each feature stream is a binary spike raster for one (threshold, width) combination.
 
     The default settings give 4 streams: (low-threshold narrow), (low-threshold wide),
-    (high-threshold narrow), (high-threshold wide). This is the configuration we
-    recommend for the gating front-end.
+    (high-threshold narrow), (high-threshold wide) — a compact feature set covering
+    both amplitude and time-scale dimensions.
     """
     streams = []
     for W in integration_widths:
@@ -192,9 +203,7 @@ def combined_multi_feature_encode(
                 np.convolve(spec[c], kernel, mode="same")
                 for c in range(spec.shape[0])
             ])
-        mean = integrated.mean(axis=1, keepdims=True)
-        std = integrated.std(axis=1, keepdims=True) + 1e-6
-        z = (integrated - mean) / std
+        z = _robust_z_score(integrated)
         for thr in thresholds:
             streams.append((z > thr).astype(np.float32))
     return np.stack(streams, axis=0)

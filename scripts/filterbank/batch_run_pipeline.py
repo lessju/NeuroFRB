@@ -241,6 +241,9 @@ def _process_one(work: tuple) -> tuple[str, bool, str | None]:
                 branching_factor=cfg["branching_factor"],
                 encoder_threshold=cfg["encoder_thr"],
                 encode_mode=cfg["encode_mode"],
+                graded_cap=cfg["graded_cap"],
+                leaf_threshold=cfg["leaf_threshold"],
+                internal_threshold=cfg["internal_threshold"],
                 detection_threshold=cfg["threshold"],
                 boxcar_widths_base=(1, 2, 4, 8, 16, 32, 64, 128, 256, 512),
                 boxcar_smearing_factor=cfg["boxcar_smearing"],
@@ -254,7 +257,7 @@ def _process_one(work: tuple) -> tuple[str, bool, str | None]:
                 zero_dm=zero_dm_active,
                 channel_flag_sigma=cfg["channel_flag_sigma"],
                 veto_window_ms=cfg["veto_window_ms"],
-                veto_min_dm_index_span=cfg["veto_min_dm_span"],
+                veto_min_dm_span_pc=cfg["veto_min_dm_span"],
                 zero_dm_threshold_sigma=cfg["zero_dm_threshold"],
             )
         else:
@@ -264,8 +267,11 @@ def _process_one(work: tuple) -> tuple[str, bool, str | None]:
                 chunk_samples=cfg["chunk_samples"],
                 encoder_threshold=cfg["encoder_thr"],
                 encode_mode=cfg["encode_mode"],
+                graded_cap=cfg["graded_cap"],
+                leaf_threshold=cfg["leaf_threshold"],
+                internal_threshold=cfg["internal_threshold"],
                 detection_threshold=cfg["threshold"],
-                boxcar_widths_base=(1, 2, 4, 8, 16, 32, 64, 128, 356, 512, 1024, 2048),
+                boxcar_widths_base=(1, 2, 4, 8, 16, 32, 64, 128, 356, 512, 1024, 2048, 4096),
                 boxcar_smearing_factor=cfg["boxcar_smearing"],
                 cluster_size=cfg["cluster_size"],
                 branching_factor=cfg["branching_factor"]
@@ -280,7 +286,7 @@ def _process_one(work: tuple) -> tuple[str, bool, str | None]:
             candidates = temporal_coincidence_veto(
                 candidates,
                 window_ms=cfg["veto_window_ms"],
-                min_dm_index_span=cfg["veto_min_dm_span"],
+                min_dm_span_pc=cfg["veto_min_dm_span"],
             )
         elapsed = time.time() - t0
 
@@ -355,6 +361,15 @@ def main() -> None:
                              "'iaf' = integrate-and-fire; "
                              "'thermo' = thermometer code at (0, 0.25, 0.5, 0.75, 1.0)σ; "
                              "'float' = full z-score (sensitivity ceiling)")
+    parser.add_argument("--graded-cap", type=int, default=0, metavar="N",
+                        help="Graded tree mode (mode B): each node emits min(sum, N); "
+                             "0 = disabled (default). Use 15 for 4-bit graded mode.")
+    parser.add_argument("--leaf-threshold", type=int, default=0, metavar="K",
+                        help="Binary tree mode (mode A): leaf emits 1 if sum >= K, else 0. "
+                             "0 = disabled (default). For C=4: K=1 passes any single fired channel.")
+    parser.add_argument("--internal-threshold", type=int, default=0, metavar="K",
+                        help="Binary tree mode (mode A): internal node emits 1 if sum >= K, else 0. "
+                             "0 = disabled (default). For B=8: K=5 suppresses noise cascade.")
     parser.add_argument("--scrunch-factors", type=int, nargs="+", default=None,
                         metavar="S",
                         help="Explicit scrunch factors; default: auto-derived")
@@ -479,6 +494,9 @@ def main() -> None:
         "boxcar_smearing": args.boxcar_smearing,
         "multi_rate": args.multi_rate,
         "encode_mode": args.encode_mode,
+        "graded_cap": args.graded_cap,
+        "leaf_threshold": args.leaf_threshold,
+        "internal_threshold": args.internal_threshold,
         "scrunch_factors": args.scrunch_factors,
         "max_scrunch_factor": args.max_scrunch_factor,
         "minimum_members": args.minimum_members,

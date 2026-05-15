@@ -93,8 +93,8 @@ def compute_neuron_history_depths(
 def history_buffer_bytes(
     plan: "SDGPlan",
     n_chan: int,
-    output_bytes: int = 2,
-    input_bytes: int = 1,
+    output_bits: int = 16,
+    input_bits: int = 8,
 ) -> tuple[int, int, int]:
     """Total history buffer memory for a pipelined SDG tree.
 
@@ -102,23 +102,27 @@ def history_buffer_bytes(
     ----------
     plan : SDGPlan
     n_chan : int — number of input channels (for the spike ring buffer).
-    output_bytes : int — bytes per sample in inter-level buffers (default 2 = 16-bit).
-    input_bytes : int — bytes per sample in the spike input buffer (default 1 byte per
-        channel per sample; binary spike fits in 1 bit but hardware aligns to bytes).
+    output_bits : int — bits per sample in inter-level delay buffers.
+        32 for float mode (float32 accumulation, no cap).
+        4  for graded mode (integer counts 0–15, 4-bit nibble-packed).
+        1  for binary mode (1-bit packed; achievable on SpiNNaker 2 / Loihi 2).
+        8  for byte-aligned binary (hardware minimum addressable unit).
+    input_bits : int — bits per channel per sample in the spike ring buffer.
+        1 = bit-packed (default; encoder output is always 0/1, so 8 spikes per byte).
+        8 = byte-aligned (conservative; 8× larger than bit-packed).
 
     Returns
     -------
     (neuron_history_bytes, spike_input_bytes, total_bytes)
     """
+    import math
     depths, cluster_input_depth = compute_neuron_history_depths(plan)
-    neuron_bytes = int(
-        sum(
-            int(node_depths.sum()) * output_bytes
-            for level_depths in depths
-            for node_depths in level_depths
-        )
+    neuron_bytes = sum(
+        math.ceil(int(node_depths.sum()) * output_bits / 8)
+        for level_depths in depths
+        for node_depths in level_depths
     )
-    spike_bytes = n_chan * cluster_input_depth * input_bytes
+    spike_bytes = math.ceil(n_chan * cluster_input_depth * input_bits / 8)
     return neuron_bytes, spike_bytes, neuron_bytes + spike_bytes
 
 
@@ -301,10 +305,12 @@ class ScrunchBand:
         """One integrating encoding neuron per input channel."""
         return self.instrument_native.n_chan
 
-    def resource_report(self) -> dict:
+    def resource_report(self, output_bits: int = 16) -> dict:
         plan_report = self.sdg_plan.report_plan()
         n_chan = self.instrument_native.n_chan
-        neuron_hist, spike_hist, total_hist = history_buffer_bytes(self.sdg_plan, n_chan)
+        neuron_hist, spike_hist, total_hist = history_buffer_bytes(
+            self.sdg_plan, n_chan, output_bits=output_bits, input_bits=1
+        )
         return {
             "scrunch_factor": self.scrunch_factor,
             "dt_scrunched_ms": self.instrument_native.dt_ms * self.scrunch_factor,
@@ -366,6 +372,11 @@ class MultiRateOrchestrator:
         not filtered out.  Increase to reduce false positives from isolated noise.
     cluster_size, branching_factor : int
         Passed to SDGPlan.
+    graded_cap : int
+        Graded tree mode cap value (mode B).  Each SDG node emits
+        min(sum_of_inputs, graded_cap) as an integer count; 0 = disabled.
+        15 (4-bit) is recommended.  Mutually exclusive with leaf/internal
+        thresholds (binary mode).
     encoder_threshold : float
         Sigma threshold for the delta encoder.
     detection_threshold : float
@@ -378,6 +389,15 @@ class MultiRateOrchestrator:
         Candidate clustering radii in scrunched samples.
     noise_sigma : float or None
         Fixed noise sigma; None = measure per chunk.
+    binary_noise_floor : float
+        Per-row sigma floor applied only when binary intermediate mode is
+        active (leaf_threshold > 0 or internal_threshold > 0).  For binary
+        planes the natural per-row sigma is ~sqrt(p) << 1, so isolated
+        single-fire noise events produce SNR >> threshold.  The floor raises
+        the effective denominator so that a single fire cannot trigger a
+        detection: with floor=0.15 a lone fire in a W=64 window gives
+        SNR ≈ 0.8, while a real FRB cluster of ~25 fires gives SNR ≈ 21.
+        Default 0.15.  Set to 0.0 to disable.
     """
 
     def __init__(
@@ -391,6 +411,9 @@ class MultiRateOrchestrator:
         branching_factor: int = 4,
         encoder_threshold: float = 1.0,
         encode_mode: str = "delta",
+        leaf_threshold: int = 0,
+        internal_threshold: int = 0,
+        graded_cap: int = 0,
         detection_threshold: float = 6.0,
         boxcar_widths_base: tuple = (1, 2, 4, 8),
         boxcar_smearing_factor: float = 0.1,
@@ -398,11 +421,16 @@ class MultiRateOrchestrator:
         t_cluster_radius: int = 8,
         minimum_members: int = 10,
         noise_sigma: float | None = None,
+        binary_noise_floor: float = 0.15,
     ):
         self.instrument = instrument
+        self.dm_min = float(dm_grid.min())
         self.dm_max = float(dm_grid.max())
         self.encoder_threshold = encoder_threshold
         self.encode_mode = encode_mode
+        self.leaf_threshold = leaf_threshold
+        self.internal_threshold = internal_threshold
+        self.graded_cap = graded_cap
         self.detection_threshold = detection_threshold
         self.boxcar_widths_base = boxcar_widths_base
         self.boxcar_smearing_factor = boxcar_smearing_factor
@@ -410,6 +438,7 @@ class MultiRateOrchestrator:
         self.t_cluster_radius = t_cluster_radius
         self.minimum_members = minimum_members
         self.noise_sigma = noise_sigma
+        self.binary_noise_floor = binary_noise_floor
 
         if scrunch_factors is None:
             bands_spec = auto_scrunch_bands(self.dm_max, instrument, min_pulse_width_ms)
@@ -494,12 +523,24 @@ class MultiRateOrchestrator:
         Memory breakdown:
           - encoder_memory:         state per encoding neuron (accumulator + threshold)
           - sdg_neuron_synapse_mem: SDG neurons × 16 B + synapses × 8 B
-          - history_buffer:         delay-line ring buffers at 16-bit graded output
+          - history_buffer:         delay-line ring buffers; bit-width depends on tree
+                                    mode (A binary=1-bit, B graded=4-bit, C float=32-bit)
 
         Leaf synapses (channel → SDG level-0) scale with encoder streams_per_channel.
         Internal synapses (SDG level-1+) are independent of the encoding mode.
         """
-        band_reports = [b.resource_report() for b in self.bands]
+        # Three tree modes, each with a different history buffer bit-width:
+        #   A. Binary  (leaf/internal thresholds > 0): {0,1} → 1-bit packed
+        #   B. Graded  (graded_cap > 0): integer counts 0–cap → 4-bit (cap ≤ 15)
+        #   C. Float   (both == 0): float32 accumulation → 32-bit
+        binary_mode = self.leaf_threshold > 0 or self.internal_threshold > 0
+        if binary_mode:
+            history_output_bits = 1
+        elif self.graded_cap > 0:
+            history_output_bits = 4
+        else:
+            history_output_bits = 32
+        band_reports = [b.resource_report(output_bits=history_output_bits) for b in self.bands]
         enc_params = self.encoding_resource_params(self.encode_mode)
         streams = enc_params["streams_per_channel"]
 
@@ -517,6 +558,10 @@ class MultiRateOrchestrator:
 
         summary = {
             "encode_mode": self.encode_mode,
+            "leaf_threshold": self.leaf_threshold,
+            "internal_threshold": self.internal_threshold,
+            "graded_cap": self.graded_cap,
+            "history_output_bits": history_output_bits,
             "encoder_streams_per_channel": streams,
             "encoder_bits_per_leaf_synapse": enc_params["bits_per_leaf_synapse"],
             "bands": band_reports,
@@ -545,49 +590,104 @@ class MultiRateOrchestrator:
             if b >= 1 << 10: return f"{b / (1 << 10):.2f} KB"
             return f"{b} B"
 
-        instr = self.instrument
-        streams = summary["encoder_streams_per_channel"]
-        mode = summary["encode_mode"]
-        print(f"\nMultiRateOrchestrator  —  {len(self.bands)} bands, "
-              f"DM 0–{self.dm_max:.0f} pc/cm³, "
-              f"native dt={instr.dt_ms:.3f} ms  |  encode={mode} ({streams} stream/chan)")
-        print(f"  {'#':>2} {'S':>4} {'dt(ms)':>7} {'DM range':>18}  "
-              f"{'#DM':>5} {'Lvl':>4} {'EncN':>6} {'SDGN':>7} "
-              f"{'Syn':>9} {'History':>11} {'SDGmem':>9}")
-        print("  " + "-" * 92)
-        for i, r in enumerate(summary["bands"]):
-            leaf = r["sdg_leaf_synapses"] * streams
-            total_syn = leaf + r["sdg_internal_synapses"]
-            print(f"  {i:>2d} {r['scrunch_factor']:>4d} {r['dt_scrunched_ms']:>7.3f} "
-                  f"[{r['dm_min']:>6.0f},{r['dm_max']:>7.0f}]  "
-                  f"{r['n_dm_trials']:>5d} {r['sdg_levels']:>4d} "
-                  f"{r['encoder_neurons'] * streams:>6d} {r['sdg_neurons']:>7d} "
-                  f"{total_syn:>9d} "
-                  f"{_fmt(r['history_buffer_bytes']):>11} "
-                  f"{_fmt(r['sdg_neuron_synapse_memory_bytes']):>9}")
-        s = summary
-        bits = summary["encoder_bits_per_leaf_synapse"]
-        print("  " + "-" * 92)
-        print(f"  Encoding neurons   : {s['total_encoder_neurons']:>9d}   "
-              f"({_fmt(s['total_encoder_memory_bytes'])})")
-        print(f"  SDG neurons        : {s['total_sdg_neurons']:>9d}   "
-              f"({_fmt(s['total_sdg_neuron_synapse_memory_bytes'])})")
-        print(f"  SDG leaf synapses  : {s['total_leaf_synapses']:>9d}   "
-              f"(×{streams} for {mode}; {bits}-bit each)")
-        print(f"  SDG internal syn.  : {s['total_internal_synapses']:>9d}")
-        print(f"  SDG synapses total : {s['total_sdg_synapses']:>9d}")
-        print(f"  History — inter-level (16-bit)  : {_fmt(s['total_history_neuron_bytes'])}")
-        print(f"  History — spike input (1-byte)  : {_fmt(s['total_history_spike_input_bytes'])}")
-        print(f"  History — total                 : {_fmt(s['total_history_buffer_bytes'])}")
-        print(f"  Total memory       :              {_fmt(s['total_memory_bytes'])}")
+        def _chips(total_mem_b: int, n_neurons: int, n_syn: int) -> float:
+            return max(n_neurons / 152_000, n_syn / 152_000_000, total_mem_b / (19 << 20))
 
-        chips = max(
-            (s["total_encoder_neurons"] + s["total_sdg_neurons"]) / 152_000,
-            s["total_sdg_synapses"] / 152_000_000,
-            s["total_memory_bytes"] / (19 * 1 << 20),
-        )
-        label = "fits in 1 chip" if chips <= 1.0 else f"~{int(np.ceil(chips))} chips"
-        print(f"  SpiNNaker 2 estimate: {chips:.2f} chips ({label})")
+        instr  = self.instrument
+        s      = summary
+        streams = s["encoder_streams_per_channel"]
+        mode   = s["encode_mode"]
+        lthr   = s["leaf_threshold"]
+        ithr   = s["internal_threshold"]
+        gcap   = s.get("graded_cap", 0)
+        bits   = s["encoder_bits_per_leaf_synapse"]
+
+        # Tree mode label
+        if lthr > 0 or ithr > 0:
+            tree_mode = f"A — binary  (leaf≥{lthr}, int≥{ithr})"
+            hist_bits = 1
+        elif gcap > 0:
+            tree_mode = f"B — graded  (cap={gcap})"
+            hist_bits = 4
+        else:
+            tree_mode = "C — float"
+            hist_bits = 32
+
+        # ── Header ───────────────────────────────────────────────────────────
+        print(f"\nMultiRateOrchestrator  —  {len(self.bands)} bands  |  "
+              f"DM [{self.dm_min:.0f}, {self.dm_max:.0f}] pc/cm³  |  "
+              f"dt={instr.dt_ms:.3f} ms  |  "
+              f"encoder={mode} ({streams}×/chan)  |  tree={tree_mode}")
+
+        # ── Per-band table ────────────────────────────────────────────────────
+        print(f"  {'#':>2} {'S':>4} {'dt(ms)':>7} {'DM range':>16}  "
+              f"{'#DM':>5} {'neurons':>8} {'synapses':>9} {'ring buf':>9}")
+        print("  " + "─" * 72)
+        for i, r in enumerate(s["bands"]):
+            n_syn = r["sdg_leaf_synapses"] * streams + r["sdg_internal_synapses"]
+            print(f"  {i:>2d} {r['scrunch_factor']:>4d} {r['dt_scrunched_ms']:>7.3f} "
+                  f"[{r['dm_min']:>5.0f},{r['dm_max']:>6.0f}]  "
+                  f"{r['n_dm_trials']:>5d} "
+                  f"{r['encoder_neurons']*streams + r['sdg_neurons']:>8d} "
+                  f"{n_syn:>9d} "
+                  f"{_fmt(r['history_buffer_bytes']):>9}")
+        print("  " + "─" * 72)
+
+        # ── Neuron / synapse totals ───────────────────────────────────────────
+        n_total = s["total_encoder_neurons"] + s["total_sdg_neurons"]
+        print(f"  Neurons   : {s['total_encoder_neurons']:>7d} enc + "
+              f"{s['total_sdg_neurons']:>7d} SDG  =  {n_total:>7d} total")
+        print(f"  Synapses  : {s['total_leaf_synapses']:>7d} leaf ({bits}-bit, ×{streams}) + "
+              f"{s['total_internal_synapses']:>7d} internal  =  {s['total_sdg_synapses']:>7d} total")
+        sdg_mem = s["total_sdg_neuron_synapse_memory_bytes"] + s["total_encoder_memory_bytes"]
+        print(f"  SDG+enc memory (neurons & synapses): {_fmt(sdg_mem)}")
+
+        # ── History ring-buffer comparison across all three tree modes ────────
+        _on_chip  = 19 << 20   # SpiNNaker 2 on-chip SRAM
+        spike_b   = s["total_history_spike_input_bytes"]
+        # Derive the 32-bit baseline from whatever the current mode reports
+        neuron_b_32 = s["total_history_neuron_bytes"] * 32 // hist_bits
+
+        print(f"\n  History ring-buffer  (spike input: {_fmt(spike_b)}, mode-independent)")
+        print(f"  {'Tree mode':<28}  {'ring buf':>9}  {'total mem':>10}  "
+              f"{'SpiNNaker 2':>11}")
+        print("  " + "─" * 68)
+        for _lbl, _bits in [("A — binary  (1-bit)", 1),
+                             ("B — graded  (4-bit)", 4),
+                             ("C — float   (32-bit)", 32)]:
+            nb       = neuron_b_32 * _bits // 32
+            hist_tot = nb + spike_b
+            tot_mem  = hist_tot + sdg_mem
+            c        = _chips(tot_mem, n_total, s["total_sdg_synapses"])
+            c_str    = "1 chip ✓" if c <= 1.0 else f"~{int(np.ceil(c))} chips"
+            sram_str = "on-chip ✓" if hist_tot <= _on_chip else f"DRAM (+{_fmt(hist_tot - _on_chip)})"
+            cur      = " ◀" if _bits == hist_bits else ""
+            print(f"  {_lbl:<28}  {_fmt(nb):>9}  {_fmt(tot_mem):>10}  "
+                  f"{c_str:>8}  {sram_str}{cur}")
+
+    def register_history_buffers(self, power_tracker) -> None:
+        """Register each band's history ring-buffer in the power tracker.
+
+        Uses 1-bit for binary mode, 4-bit for graded mode, 32-bit for float mode.
+        Idempotent.
+        """
+        binary_mode = self.leaf_threshold > 0 or self.internal_threshold > 0
+        if binary_mode:
+            output_bits = 1
+        elif self.graded_cap > 0:
+            output_bits = 4
+        else:
+            output_bits = 32
+        for band in self.bands:
+            S = band.scrunch_factor
+            n_chan = band.instrument_native.n_chan
+            _, _, total_bytes = history_buffer_bytes(
+                band.sdg_plan, n_chan, output_bits=output_bits, input_bits=1
+            )
+            dt_scrunched_ms = band.instrument_native.dt_ms * S
+            power_tracker.record_dram_buffer(
+                f"History (S={S})", total_bytes, dt_scrunched_ms
+            )
 
     # ------------------------------------------------------------------
     # Chunk processing
@@ -602,6 +702,7 @@ class MultiRateOrchestrator:
         merge_bands: bool = True,
         dm_tol: float = 20.0,
         t_tol_ms: float = 200.0,
+        power_tracker=None,
     ) -> list:
         """Process one native-rate filterbank chunk across all bands.
 
@@ -628,29 +729,52 @@ class MultiRateOrchestrator:
             n_t_s = scrunched.shape[1]
 
             spikes = encode(scrunched, mode=self.encode_mode, threshold=self.encoder_threshold)
-            plane = run_sdg(spikes, band.sdg_plan)
+
+            if power_tracker is not None:
+                power_tracker.record(
+                    f"Encoder (S={S})", spikes,
+                    band.instrument_native.n_chan,
+                    band.instrument_native.dt_ms * S,
+                )
+
+            plane = run_sdg(spikes, band.sdg_plan,
+                            leaf_threshold=self.leaf_threshold,
+                            internal_threshold=self.internal_threshold,
+                            graded_cap=self.graded_cap,
+                            power_tracker=power_tracker,
+                            stage_prefix=f"SDG (S={S})")
             del spikes
 
+            if power_tracker is not None:
+                n_boxcar = len(self.boxcar_widths_base)
+                n_dm = len(band.dm_grid)
+                dt_scrunched_ms = band.instrument_native.dt_ms * S
+                mf_spikes = int(np.count_nonzero(plane)) * n_boxcar
+                mf_neuron_ts = n_dm * n_boxcar * plane.shape[1]
+                power_tracker.record_counts(
+                    f"MF (S={S})", mf_spikes, mf_neuron_ts,
+                    n_dm * n_boxcar, dt_scrunched_ms,
+                )
+
             instr_s = band.instrument_scrunched
+            binary_mode = self.leaf_threshold > 0 or self.internal_threshold > 0
+            noise_floor = self.binary_noise_floor if binary_mode else 0.0
             mf, best_w = boxcar_matched_filter_dm_scaled_fast(
                 plane, band.dm_grid, instr_s,
                 base_widths=self.boxcar_widths_base,
                 smearing_factor=self.boxcar_smearing_factor,
                 noise_sigma=self.noise_sigma,
+                noise_floor=noise_floor,
             )
             del plane
 
-            # Each band's valid_lo is computed per-band, not globally.
-            #
-            # native_overlap is the GLOBAL overlap (= max sweep of the highest-DM
-            # band).  For a given band with its own max_sweep_native, the "lead"
-            # that must be skipped to avoid double-counting with the previous chunk
-            # is (native_overlap - band_max_sweep_native) in native samples, i.e.
-            # that many scrunched samples at the start of the current chunk's output
-            # are already covered by the previous chunk.
-            #
-            # For the first chunk (no previous overlap data) we skip the band's
-            # own warm-up region instead, so the SDG delay lines are fully loaded.
+            # Compute the per-band valid output range.
+            # For chunk 0: skip the band's own warm-up region (SDG delay lines need
+            # to be fully loaded before the first output is reliable).
+            # For subsequent chunks: native_overlap is the global overlap (set by the
+            # widest band).  This band's own sweep is shorter, so (native_overlap -
+            # band_max_sweep) native samples at the start are already covered by the
+            # previous chunk and must be skipped to avoid duplicate candidates.
             band_max_sweep_native = band.max_sweep_samples_native()
             if chunk_idx == 0:
                 valid_lo_s = band_max_sweep_native // S
@@ -759,18 +883,19 @@ def merge_multiband_candidates(
 def temporal_coincidence_veto(
     candidates: list,
     window_ms: float = 100.0,
-    min_dm_index_span: int = 500,
+    min_dm_span_pc: float = 500.0,
 ) -> list:
     """Remove candidates that are likely broadband RFI.
 
     Broadband RFI is detected across the full DM axis simultaneously.
     The veto triggers when candidates within a time window span a wide range
-    of DM *indices* (max_idx - min_idx >= min_dm_index_span), which is the
+    of DM values (max_dm - min_dm >= min_dm_span_pc pc/cm³), which is the
     signature of truly broadband emission.
 
-    Using DM index span rather than a count of distinct DMs avoids false
-    vetoes on bright FRBs whose sidelobes land in several nearby bands
-    (which produce a cluster of DM indices, not a full-range spread).
+    Using physical DM values (pc/cm³) rather than per-band indices makes the
+    threshold independent of the number of DM trials per band and works
+    correctly after multi-band merging, where each band's candidates carry
+    local (per-band) dm_idx values that are not comparable across bands.
 
     Parameters
     ----------
@@ -778,10 +903,10 @@ def temporal_coincidence_veto(
         Input candidates (any order).
     window_ms : float
         Width of the sliding time window in milliseconds.
-    min_dm_index_span : int
-        Minimum span (max_dm_idx - min_dm_idx) within the window to trigger
-        a veto.  For a 3377-trial grid, 500 ≈ 15% of the full DM range.
-        Real FRBs cluster within ~50 index units; RFI spans thousands.
+    min_dm_span_pc : float
+        Minimum DM span (max_dm - min_dm, in pc/cm³) within the window to
+        trigger a veto.  500 pc/cm³ ≈ 17% of a 0–3000 pc/cm³ search range.
+        Real FRBs cluster within ~50 pc/cm³; broadband RFI spans >1000 pc/cm³.
 
     Returns
     -------
@@ -791,16 +916,15 @@ def temporal_coincidence_veto(
         return list(candidates)
 
     window_s = window_ms / 1000.0
-    times = np.array([c.time_s for c in candidates])
-    dm_indices = np.array([c.dm_idx for c in candidates])
+    times  = np.array([c.time_s for c in candidates])
+    dms    = np.array([c.dm     for c in candidates])
 
     vetoed = np.zeros(len(candidates), dtype=bool)
 
     for i in range(len(candidates)):
         in_window = np.abs(times - times[i]) <= window_s / 2.0
-        idx_in = dm_indices[in_window]
-        dm_span = int(idx_in.max()) - int(idx_in.min())
-        if dm_span >= min_dm_index_span:
+        dm_span = float(dms[in_window].max()) - float(dms[in_window].min())
+        if dm_span >= min_dm_span_pc:
             vetoed[in_window] = True
 
     return [c for c, v in zip(candidates, vetoed) if not v]
@@ -818,8 +942,9 @@ def process_filterbank_stream_multirate(
     zero_dm: bool = False,
     channel_flag_sigma: float = 5.0,
     veto_window_ms: float = 100.0,
-    veto_min_dm_index_span: int = 500,
+    veto_min_dm_span_pc: float = 500.0,
     zero_dm_threshold_sigma: float | None = None,
+    power_tracker=None,
 ) -> list:
     """Run the multi-rate SDG pipeline on a filterbank stream.
 
@@ -833,9 +958,9 @@ def process_filterbank_stream_multirate(
         because it attenuates FRBs at DM < ~50 pc/cm³.
     channel_flag_sigma : MAD threshold for channel flagging (0 to disable).
     veto_window_ms : time window for temporal coincidence veto (ms).
-    veto_min_dm_index_span : min DM index span (max-min) in window to trigger
-        veto.  500 ≈ 15% of a 3377-trial grid — catches full-band RFI while
-        leaving FRB sidelobes (clustered within ~50 indices) alone.
+    veto_min_dm_span_pc : min DM span (max-min, pc/cm³) within the window to
+        trigger veto.  500 pc/cm³ ≈ 17% of a 0–3000 range — catches full-band
+        RFI while leaving FRB sidelobes (clustered within ~50 pc/cm³) alone.
 
     Returns list of Candidate objects with all times in native sample units.
     """
@@ -851,6 +976,9 @@ def process_filterbank_stream_multirate(
             f"min_chunk_samples={native_overlap}"
         )
 
+    if power_tracker is not None:
+        orchestrator.register_history_buffers(power_tracker)
+
     all_candidates = []
     chunk_idx = 0
     for sample_start, spec in sigproc_reader.iter_chunks(
@@ -865,7 +993,8 @@ def process_filterbank_stream_multirate(
                                         channel_flag_sigma=channel_flag_sigma,
                                         zero_dm_threshold_sigma=zero_dm_threshold_sigma)
 
-        cands = orchestrator.run_chunk(spec, sample_start, chunk_idx, native_overlap)
+        cands = orchestrator.run_chunk(spec, sample_start, chunk_idx, native_overlap,
+                                       power_tracker=power_tracker)
         all_candidates.extend(cands)
 
         if progress:
@@ -876,11 +1005,11 @@ def process_filterbank_stream_multirate(
         chunk_idx += 1
 
     # Post-pipeline: temporal coincidence veto across all chunks
-    if veto_window_ms > 0 and veto_min_dm_index_span > 0:
+    if veto_window_ms > 0 and veto_min_dm_span_pc > 0:
         all_candidates = temporal_coincidence_veto(
             all_candidates,
             window_ms=veto_window_ms,
-            min_dm_index_span=veto_min_dm_index_span,
+            min_dm_span_pc=veto_min_dm_span_pc,
         )
 
     return all_candidates

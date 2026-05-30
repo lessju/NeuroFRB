@@ -1,9 +1,9 @@
-"""Basic demo: build all four algorithms, run on injected FRB, compare outputs.
+"""Basic demo: build SND + reference algorithms, run on an injected FRB, compare outputs.
 
 Prints architectural metrics and detection results, saves a comparison plot.
 
 Run from the package root:
-    python scripts/run_demo.py
+    python scripts/demos/run_demo.py
 """
 
 import time
@@ -23,6 +23,8 @@ from neurofrb import (
     run_fdmt,
     SNDPlan,
     run_snd,
+    boxcar_matched_filter,
+    measure_noise_sigma,
 )
 
 
@@ -103,12 +105,8 @@ def main():
             f"{result['global_noise_max']:>13.2f} {result['significance']:>7.2f}x"
         )
 
-    # Plot matched-filtered DM-time planes side by side. We plot the
-    # matched-filter response (in S/N units) rather than the raw DM-time plane,
-    # because the matched filter is what concentrates pulse energy into a
-    # detectable peak. Plotting the raw plane shows mostly noise.
+    # Plot matched-filtered DM-time planes side by side
     print("\nPlotting...")
-    from neurofrb.reference import boxcar_matched_filter, measure_noise_sigma
 
     def mf(plane, noise_plane):
         sigma = measure_noise_sigma(noise_plane)
@@ -132,17 +130,15 @@ def main():
         finite = plane[np.isfinite(plane)]
         if len(finite) == 0:
             continue
-        # Range is in S/N units; show -3 to peak for clear contrast
         vmax = float(np.percentile(finite, 99.99))
-        vmin = -3.0
         ax.imshow(
             np.where(np.isfinite(plane), plane, np.nan),
             aspect="auto", origin="lower", extent=extent, cmap="inferno",
-            vmin=vmin, vmax=vmax,
+            vmin=-3.0, vmax=vmax,
         )
         ax.axhline(DM_TRUE, color="cyan", linestyle="--", linewidth=0.5, alpha=0.7)
-        ax.set_title(f"{name} (signal, injected DM={DM_TRUE}, S/N={SNR})")
-        ax.set_ylabel("Trial DM (pc cm^-3)")
+        ax.set_title(f"{name} (injected DM={DM_TRUE}, S/N={SNR})")
+        ax.set_ylabel("Trial DM (pc cm$^{-3}$)")
         ax.set_xlabel("Time (ms)")
 
     plt.tight_layout()

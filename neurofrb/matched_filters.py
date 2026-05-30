@@ -122,6 +122,7 @@ def boxcar_matched_filter_dm_scaled_fast(
         smearing_factor: float = 0.1,
         noise_sigma: float | None = None,
         noise_floor: float = 0.0,
+        min_smearing_factor: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Matched filter where boxcar widths grow with DM, heavily optimized via Cython.
 
@@ -137,6 +138,14 @@ def boxcar_matched_filter_dm_scaled_fast(
       boxcar window gives SNR < 1, while real FRB clusters (many fires) still
       produce large SNR well above any reasonable threshold.
       0.0 (default) disables the floor — pure per-row statistics used.
+
+    min_smearing_factor:
+      Lower bound on the boxcar width at each DM, expressed as a fraction of the
+      intra-channel dispersion smearing at that DM.  A candidate with boxcar width
+      smaller than the smearing floor is physically implausible — the pulse must be
+      at least as wide as the channel's own smearing.  0.0 (default) disables the
+      floor and leaves all base_widths available at every DM.  Recommended: 0.5–1.0
+      for binary mode, where noise-driven narrow detections at high DM are common.
     """
     from neurofrb.cython.matched_filters import run_matched_filter_cython
     from .instrument import K_DM
@@ -150,6 +159,10 @@ def boxcar_matched_filter_dm_scaled_fast(
     )
     base_widths_set = set(base_widths)
 
+    # Intra-channel smearing: K_DM * dm * delta_f / f_centre^3  (ms per pc/cm^3)
+    delta_f_mhz = instrument.bw_mhz / instrument.n_chan
+    channel_smear_per_dm = K_DM * delta_f_mhz / instrument.f_centre_mhz ** 3  # ms/(pc/cm^3)
+
     # Pre-calculate widths for all rows in Python
     row_widths = []
     for k in range(n_dm):
@@ -157,10 +170,23 @@ def boxcar_matched_filter_dm_scaled_fast(
         sweep_samples = int(round(dm * sweep_per_dm / instrument.dt_ms))
         max_width = max(max(base_widths), int(smearing_factor * sweep_samples))
 
-        widths_for_row = sorted(base_widths_set | {
-            w for w in [16, 32, 64, 128, 256, 512, 1024]
-            if w <= max_width
-        })
+        if min_smearing_factor > 0.0:
+            channel_smear_samples = dm * channel_smear_per_dm / instrument.dt_ms
+            min_width = max(1, int(min_smearing_factor * channel_smear_samples))
+        else:
+            min_width = 1
+
+        max_width = max(max_width, min_width)  # ensure at least one valid width
+        widths_for_row = sorted(
+            w for w in (base_widths_set | {
+                w for w in [16, 32, 64, 128, 256, 512, 1024]
+                if w <= max_width
+            })
+            if w >= min_width
+        )
+        if not widths_for_row:
+            widths_for_row = [max_width]
+
         # Pack into a contiguous int32 array for fast Cython consumption
         row_widths.append(np.array(widths_for_row, dtype=np.int32))
 

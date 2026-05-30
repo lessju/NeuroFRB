@@ -24,10 +24,6 @@ Key design choices and why they're here:
     practice and yields fewer total DM trials at high DM where they would
     otherwise blow up.
 
-  - Activity gating (separate module): the core SND is graded throughout. A
-    higher-level orchestrator (snd_gated.py) can run a coarse-DM SND always
-    and activate fine-DM SNDs only when the coarse one detects activity.
-
 The algorithm is correct in graded mode by construction: it is a tree of
 delay-and-add operations on the input, with no smearing or thresholding to
 introduce bias. We verify numerical equivalence with direct dedispersion in
@@ -528,6 +524,13 @@ class SNDPlan:
 
         return report
 
+
+# ---------------------------------------------------------------------------
+# The runtime execution path (run_snd) lives in neurofrb/cython/snd.py and
+# calls the Cython kernels in snd_kernels.pyx.  The Python reference
+# implementation below is kept only for documentation purposes; use the Cython
+# path for all production and test runs.
+# ---------------------------------------------------------------------------
 
 def _run_cluster_layer(spike_padded: np.ndarray, plan: SNDPlan, n_t: int) -> list:
     """Compute the cluster-layer outputs.

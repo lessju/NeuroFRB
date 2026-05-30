@@ -200,10 +200,10 @@ def history_buffer_bytes(
     plan : SNDPlan
     n_chan : int — number of input channels (for the spike ring buffer).
     output_bits : int — bits per sample in inter-level delay buffers.
-        32 for float mode (float32 accumulation, no cap).
-        4  for graded mode (integer counts 0–15, 4-bit nibble-packed).
-        1  for binary mode (1-bit packed; achievable on SpiNNaker 2 / Loihi 2).
-        8  for byte-aligned binary (hardware minimum addressable unit).
+        32 for float mode (float32 accumulation).
+        1  for binary mode (1-bit packed; byte-rounded per ring buffer).
+        N  for graded mode where N = _round_to_hw_bits(ceil(log2(graded_cap+1))):
+           cap ≤ 15 → 4 bits; cap ≤ 127 → 8 bits.  Pass 4 for cap=15 legacy.
     input_bits : int — bits per channel per sample in the spike ring buffer.
         1 = bit-packed (default; encoder output is always 0/1, so 8 spikes per byte).
         8 = byte-aligned (conservative; 8× larger than bit-packed).
@@ -214,8 +214,10 @@ def history_buffer_bytes(
     """
     import math
     depths, cluster_input_depth = compute_neuron_history_depths(plan)
+    # Per-config rounding: each DM config has its own independently byte-rounded
+    # ring buffer.  ceil(d * bits / 8) per config, summed across all nodes.
     neuron_bytes = sum(
-        math.ceil(int(node_depths.sum()) * output_bits / 8)
+        sum(math.ceil(int(d) * output_bits / 8) for d in node_depths)
         for level_depths in depths
         for node_depths in level_depths
     )
@@ -510,9 +512,9 @@ class MultiRateOrchestrator:
         branching_factor: int = 4,
         encoder_threshold: float = 1.0,
         encode_mode: str = "delta",
-        leaf_threshold: int = 0,
-        internal_threshold: int = 0,
-        graded_cap: int = 0,
+        leaf_threshold: int | list[int] = 0,
+        internal_threshold: int | list[int] = 0,
+        graded_cap: int | list[int] = 0,
         detection_threshold: float = 6.0,
         boxcar_widths_base: tuple = (1, 2, 4, 8),
         boxcar_smearing_factor: float = 0.1,
@@ -521,15 +523,22 @@ class MultiRateOrchestrator:
         minimum_members: int = 10,
         noise_sigma: float | None = None,
         binary_noise_floor: float = 0.15,
+        max_spike_occupancy: float = 0.0,
+        min_boxcar_smearing_factor: float = 0.0,
     ):
         self.instrument = instrument
         self.dm_min = float(dm_grid.min())
         self.dm_max = float(dm_grid.max())
         self.encoder_threshold = encoder_threshold
         self.encode_mode = encode_mode
-        self.leaf_threshold = leaf_threshold
-        self.internal_threshold = internal_threshold
-        self.graded_cap = graded_cap
+        # scalar stored for backward-compat; per-band lists set after band construction
+        self.leaf_threshold = leaf_threshold if isinstance(leaf_threshold, int) else leaf_threshold[0]
+        self.internal_threshold = internal_threshold if isinstance(internal_threshold, int) else internal_threshold[0]
+        self.graded_cap = graded_cap if isinstance(graded_cap, int) else graded_cap[0]
+        # keep raw arguments to normalise into per-band lists after bands are built
+        self._leaf_threshold_arg = leaf_threshold
+        self._internal_threshold_arg = internal_threshold
+        self._graded_cap_arg = graded_cap
         self.detection_threshold = detection_threshold
         self.boxcar_widths_base = boxcar_widths_base
         self.boxcar_smearing_factor = boxcar_smearing_factor
@@ -538,6 +547,8 @@ class MultiRateOrchestrator:
         self.minimum_members = minimum_members
         self.noise_sigma = noise_sigma
         self.binary_noise_floor = binary_noise_floor
+        self.max_spike_occupancy = max_spike_occupancy
+        self.min_boxcar_smearing_factor = min_boxcar_smearing_factor
 
         if scrunch_factors is None:
             bands_spec = auto_scrunch_bands(self.dm_max, instrument, min_pulse_width_ms)
@@ -595,6 +606,25 @@ class MultiRateOrchestrator:
                 instrument_native=instrument,
             ))
 
+        # Normalise threshold arguments into per-band lists.
+        n_bands = len(self.bands)
+        self._leaf_thresholds: list[int] = self._normalise_threshold(
+            self._leaf_threshold_arg, n_bands, "leaf_threshold")
+        self._internal_thresholds: list[int] = self._normalise_threshold(
+            self._internal_threshold_arg, n_bands, "internal_threshold")
+        self._graded_caps: list[int] = self._normalise_threshold(
+            self._graded_cap_arg, n_bands, "graded_cap")
+
+    @staticmethod
+    def _normalise_threshold(value: int | list[int], n_bands: int, name: str) -> list[int]:
+        if isinstance(value, int):
+            return [value] * n_bands
+        if len(value) != n_bands:
+            raise ValueError(
+                f"{name} list length {len(value)} does not match n_bands {n_bands}"
+            )
+        return list(value)
+
     @property
     def min_chunk_samples(self) -> int:
         """Minimum native chunk size: max band sweep across all bands + 100."""
@@ -605,6 +635,38 @@ class MultiRateOrchestrator:
     # ------------------------------------------------------------------
     # Resource accounting
     # ------------------------------------------------------------------
+
+    def _band_mode(self, band_idx: int) -> str:
+        """Return 'binary', 'graded', or 'float' for a specific band.
+
+        graded_cap > 0 takes priority: a band with gcap > 0 is always graded
+        even if the stored leaf/internal thresholds are non-zero (which happens
+        when a scalar threshold was expanded to a uniform per-band list for a
+        mixed-mode configuration).
+        """
+        if self._graded_caps[band_idx] > 0:
+            return "graded"
+        if self._leaf_thresholds[band_idx] > 0 or self._internal_thresholds[band_idx] > 0:
+            return "binary"
+        return "float"
+
+    def _band_output_bits(self, band_idx: int) -> int:
+        """Return the history-buffer bit-width for a specific band."""
+        mode = self._band_mode(band_idx)
+        if mode == "binary":
+            return 1
+        if mode == "graded":
+            return _round_to_hw_bits(math.ceil(math.log2(self._graded_caps[band_idx] + 1)))
+        return 32
+
+    def _any_binary(self) -> bool:
+        return any(self._band_mode(i) == "binary" for i in range(len(self.bands)))
+
+    def _any_graded(self) -> bool:
+        return any(self._band_mode(i) == "graded" for i in range(len(self.bands)))
+
+    def _all_same_mode(self) -> bool:
+        return len({self._band_mode(i) for i in range(len(self.bands))}) <= 1
 
     @staticmethod
     def encoding_resource_params(encode_mode: str) -> dict:
@@ -635,38 +697,35 @@ class MultiRateOrchestrator:
         # per-neuron state size.  SND neurons hard-reset every timestep (no leaky
         # integration), so the per-neuron state is just the working accumulator
         # plus a threshold constant — far smaller than a generic LIF neuron.
-        binary_mode = self.leaf_threshold > 0 or self.internal_threshold > 0
-        if binary_mode:
-            history_output_bits = 1
-        elif self.graded_cap > 0:
-            history_output_bits = 4
-        else:
-            history_output_bits = 32
         if self.bands:
             first_plan = self.bands[0].snd_plan
             branching_factor = first_plan.branching_factor
-            # Cluster size = channel span of the first leaf node in the plan
             cluster_size = (first_plan.cluster_partition[0][1]
                             - first_plan.cluster_partition[0][0])
         else:
             branching_factor, cluster_size = 8, 4
+        # Neuron state bytes: use the most expensive mode present for a conservative bound.
+        # Priority: float > graded > binary (to avoid underestimating mixed configs).
+        any_float  = any(self._band_mode(i) == "float"  for i in range(len(self.bands)))
+        any_graded = self._any_graded()
+        any_binary = self._any_binary()
+        rep_cap = (max(self._graded_caps) if any_graded and not any_float else 0)
         neuron_bytes = snd_neuron_state_bytes(
-            binary_mode=binary_mode,
-            graded_cap=self.graded_cap,
+            binary_mode=(any_binary and not any_graded and not any_float),
+            graded_cap=rep_cap,
             branching_factor=branching_factor,
             cluster_size=cluster_size,
         )
-        # Synapse delay field: sized to the largest ring-buffer offset in each
-        # band's plan.  No weight field (SND always accumulates by 1).
-        # Routing key: 4-byte SpiNNaker 2 hardware floor.
         band_reports = [
             b.resource_report(
-                output_bits=history_output_bits,
+                output_bits=self._band_output_bits(idx),
                 bytes_per_neuron=neuron_bytes,
                 bytes_per_synapse=snd_synapse_bytes(b.snd_plan.max_delay_samples()),
             )
-            for b in self.bands
+            for idx, b in enumerate(self.bands)
         ]
+        # Representative history_output_bits for the summary dict (first band's value).
+        history_output_bits = self._band_output_bits(0) if self.bands else 32
         enc_params = self.encoding_resource_params(self.encode_mode)
         streams = enc_params["streams_per_channel"]
 
@@ -686,7 +745,10 @@ class MultiRateOrchestrator:
             "encode_mode": self.encode_mode,
             "leaf_threshold": self.leaf_threshold,
             "internal_threshold": self.internal_threshold,
+            "leaf_thresholds": self._leaf_thresholds,
+            "internal_thresholds": self._internal_thresholds,
             "graded_cap": self.graded_cap,
+            "graded_caps": self._graded_caps,
             "history_output_bits": history_output_bits,
             "snd_neuron_state_bytes": neuron_bytes,
             "snd_synapse_bytes_per_synapse": [
@@ -724,21 +786,50 @@ class MultiRateOrchestrator:
             return max(n_neurons / 152_000, n_syn / 152_000_000, total_mem_b / (19 << 20))
 
         instr  = self.instrument
-        s      = summary
+        s       = summary
         streams = s["encoder_streams_per_channel"]
-        mode   = s["encode_mode"]
-        lthr   = s["leaf_threshold"]
-        ithr   = s["internal_threshold"]
-        gcap   = s.get("graded_cap", 0)
-        bits   = s["encoder_bits_per_leaf_synapse"]
+        mode    = s["encode_mode"]
+        lthr    = s["leaf_threshold"]
+        ithr    = s["internal_threshold"]
+        lthrs   = s.get("leaf_thresholds", [lthr])
+        ithrs   = s.get("internal_thresholds", [ithr])
+        gcap    = s.get("graded_cap", 0)
+        gcaps   = s.get("graded_caps", [gcap] * len(lthrs))
+        bits    = s["encoder_bits_per_leaf_synapse"]
 
-        # Tree mode label
-        if lthr > 0 or ithr > 0:
-            tree_mode = f"A — binary  (leaf≥{lthr}, int≥{ithr})"
+        # Determine per-band modes for display
+        def _mode_of(l, i, g):
+            if l > 0 or i > 0: return "binary"
+            if g > 0: return "graded"
+            return "float"
+
+        band_modes = [_mode_of(l, i, g) for l, i, g in zip(lthrs, ithrs, gcaps)]
+        unique_modes = list(dict.fromkeys(band_modes))  # ordered unique
+        is_mixed = len(unique_modes) > 1
+
+        if is_mixed:
+            tree_mode = "mixed  [" + ", ".join(
+                f"S{s['bands'][j]['scrunch_factor']}:{m}" if j < len(s['bands']) else m
+                for j, m in enumerate(band_modes)
+            ) + "]"
+            hist_bits = max(
+                1 if m == "binary" else
+                _round_to_hw_bits(math.ceil(math.log2(g + 1))) if m == "graded" else 32
+                for m, g in zip(band_modes, gcaps)
+            )
+        elif band_modes and band_modes[0] == "binary":
+            per_band = (len(set(lthrs)) > 1 or len(set(ithrs)) > 1)
+            if per_band:
+                l_str = "-".join(str(v) for v in lthrs)
+                i_str = "-".join(str(v) for v in ithrs)
+                tree_mode = f"A — binary  (leaf=[{l_str}], int=[{i_str}])"
+            else:
+                tree_mode = f"A — binary  (leaf≥{lthr}, int≥{ithr})"
             hist_bits = 1
-        elif gcap > 0:
-            tree_mode = f"B — graded  (cap={gcap})"
-            hist_bits = 4
+        elif band_modes and band_modes[0] == "graded":
+            graded_bits = _round_to_hw_bits(math.ceil(math.log2(gcap + 1)))
+            tree_mode = f"B — graded  (cap={gcap}, {graded_bits}-bit)"
+            hist_bits = graded_bits
         else:
             tree_mode = "C — float"
             hist_bits = 32
@@ -750,18 +841,22 @@ class MultiRateOrchestrator:
               f"encoder={mode} ({streams}×/chan)  |  tree={tree_mode}")
 
         # ── Per-band table ────────────────────────────────────────────────────
+        mode_col = "mode" if is_mixed else ""
         print(f"  {'#':>2} {'S':>4} {'dt(ms)':>7} {'DM range':>16}  "
-              f"{'#DM':>5} {'neurons':>8} {'synapses':>9} {'ring buf':>9}")
-        print("  " + "─" * 72)
+              f"{'#DM':>5} {'neurons':>8} {'synapses':>9} {'ring buf':>9}"
+              + (f"  {'mode':<7}" if is_mixed else ""))
+        print("  " + "─" * (72 + (10 if is_mixed else 0)))
         for i, r in enumerate(s["bands"]):
             n_syn = r["snd_leaf_synapses"] * streams + r["snd_internal_synapses"]
+            bmode = band_modes[i] if i < len(band_modes) else ""
             print(f"  {i:>2d} {r['scrunch_factor']:>4d} {r['dt_scrunched_ms']:>7.3f} "
                   f"[{r['dm_min']:>5.0f},{r['dm_max']:>6.0f}]  "
                   f"{r['n_dm_trials']:>5d} "
                   f"{r['encoder_neurons']*streams + r['snd_neurons']:>8d} "
                   f"{n_syn:>9d} "
-                  f"{_fmt(r['history_buffer_bytes']):>9}")
-        print("  " + "─" * 72)
+                  f"{_fmt(r['history_buffer_bytes']):>9}"
+                  + (f"  {bmode:<7}" if is_mixed else ""))
+        print("  " + "─" * (72 + (10 if is_mixed else 0)))
 
         # ── Neuron / synapse totals ───────────────────────────────────────────
         n_total = s["total_encoder_neurons"] + s["total_snd_neurons"]
@@ -775,15 +870,21 @@ class MultiRateOrchestrator:
         # ── History ring-buffer comparison across all three tree modes ────────
         _on_chip  = 19 << 20   # SpiNNaker 2 on-chip SRAM
         spike_b   = s["total_history_spike_input_bytes"]
-        # Derive the 32-bit baseline from whatever the current mode reports
+        # Scale from the current mode's reported neuron bytes to a 32-bit baseline,
+        # then scale each comparison row from that baseline (approximate for rounding).
         neuron_b_32 = s["total_history_neuron_bytes"] * 32 // hist_bits
 
+        # Graded bit-width for the comparison row uses this orchestrator's cap.
+        _gcap = gcap if gcap > 0 else 15  # use 15 (4-bit) as default if cap unset
+        _graded_bits = _round_to_hw_bits(math.ceil(math.log2(_gcap + 1)))
+        _graded_lbl  = f"B — graded  ({_graded_bits}-bit, cap={_gcap})"
+
         print(f"\n  History ring-buffer  (spike input: {_fmt(spike_b)}, mode-independent)")
-        print(f"  {'Tree mode':<28}  {'ring buf':>9}  {'total mem':>10}  "
+        print(f"  {'Tree mode':<36}  {'ring buf':>9}  {'total mem':>10}  "
               f"{'SpiNNaker 2':>11}")
-        print("  " + "─" * 68)
-        for _lbl, _bits in [("A — binary  (1-bit)", 1),
-                             ("B — graded  (4-bit)", 4),
+        print("  " + "─" * 76)
+        for _lbl, _bits in [("A — binary  (1-bit packed)", 1),
+                             (_graded_lbl, _graded_bits),
                              ("C — float   (32-bit)", 32)]:
             nb       = neuron_b_32 * _bits // 32
             hist_tot = nb + spike_b
@@ -792,27 +893,36 @@ class MultiRateOrchestrator:
             c_str    = "1 chip ✓" if c <= 1.0 else f"~{int(np.ceil(c))} chips"
             sram_str = "on-chip ✓" if hist_tot <= _on_chip else f"DRAM (+{_fmt(hist_tot - _on_chip)})"
             cur      = " ◀" if _bits == hist_bits else ""
-            print(f"  {_lbl:<28}  {_fmt(nb):>9}  {_fmt(tot_mem):>10}  "
+            print(f"  {_lbl:<36}  {_fmt(nb):>9}  {_fmt(tot_mem):>10}  "
                   f"{c_str:>8}  {sram_str}{cur}")
 
-    def register_history_buffers(self, power_tracker) -> None:
+    def register_history_buffers(
+        self,
+        power_tracker,
+        output_bits: int | None = None,
+        per_band_output_bits: list[int] | None = None,
+    ) -> None:
         """Register each band's history ring-buffer in the power tracker.
 
-        Uses 1-bit for binary mode, 4-bit for graded mode, 32-bit for float mode.
-        Idempotent.
+        Uses 1-bit for binary mode, ceil(log2(cap+1)) bits (hw-rounded) for graded
+        mode, and 32-bit for float mode.  Idempotent.
+
+        output_bits: scalar override applied to all bands.
+        per_band_output_bits: per-band override list (one entry per band, in band
+          order).  Takes precedence over output_bits.  Use in a parameter sweep
+          where each band may have a different tree mode.
         """
-        binary_mode = self.leaf_threshold > 0 or self.internal_threshold > 0
-        if binary_mode:
-            output_bits = 1
-        elif self.graded_cap > 0:
-            output_bits = 4
-        else:
-            output_bits = 32
-        for band in self.bands:
+        for idx, band in enumerate(self.bands):
+            if per_band_output_bits is not None:
+                bits = per_band_output_bits[idx]
+            elif output_bits is not None:
+                bits = output_bits
+            else:
+                bits = self._band_output_bits(idx)
             S = band.scrunch_factor
             n_chan = band.instrument_native.n_chan
             _, _, total_bytes = history_buffer_bytes(
-                band.snd_plan, n_chan, output_bits=output_bits, input_bits=1
+                band.snd_plan, n_chan, output_bits=bits, input_bits=1
             )
             dt_scrunched_ms = band.instrument_native.dt_ms * S
             power_tracker.record_dram_buffer(
@@ -853,7 +963,13 @@ class MultiRateOrchestrator:
 
         all_candidates = []
 
-        for band in self.bands:
+        for band_idx, band in enumerate(self.bands):
+            gcap      = self._graded_caps[band_idx]
+            band_mode = self._band_mode(band_idx)
+            # Binary thresholds only apply to binary-mode bands; graded/float bands
+            # must receive zero thresholds even if a scalar value was expanded uniformly.
+            eff_leaf_thr = self._leaf_thresholds[band_idx] if band_mode == "binary" else 0
+            eff_int_thr  = self._internal_thresholds[band_idx] if band_mode == "binary" else 0
             S = band.scrunch_factor
             scrunched = band.scrunch_spec(spec)
             n_t_s = scrunched.shape[1]
@@ -868,9 +984,10 @@ class MultiRateOrchestrator:
                 )
 
             plane = run_snd(spikes, band.snd_plan,
-                            leaf_threshold=self.leaf_threshold,
-                            internal_threshold=self.internal_threshold,
-                            graded_cap=self.graded_cap,
+                            leaf_threshold=eff_leaf_thr,
+                            internal_threshold=eff_int_thr,
+                            graded_cap=gcap,
+
                             power_tracker=power_tracker,
                             stage_prefix=f"SND (S={S})")
             del spikes
@@ -887,14 +1004,14 @@ class MultiRateOrchestrator:
                 )
 
             instr_s = band.instrument_scrunched
-            binary_mode = self.leaf_threshold > 0 or self.internal_threshold > 0
-            noise_floor = self.binary_noise_floor if binary_mode else 0.0
+            noise_floor = self.binary_noise_floor if band_mode == "binary" else 0.0
             mf, best_w = boxcar_matched_filter_dm_scaled_fast(
                 plane, band.dm_grid, instr_s,
                 base_widths=self.boxcar_widths_base,
                 smearing_factor=self.boxcar_smearing_factor,
                 noise_sigma=self.noise_sigma,
                 noise_floor=noise_floor,
+                min_smearing_factor=self.min_boxcar_smearing_factor,
             )
             del plane
 
@@ -1121,7 +1238,9 @@ def process_filterbank_stream_multirate(
         # Pre-dedispersion RFI mitigation (CPU, before encoding)
         spec, _ = preprocess_filterbank(spec, zero_dm=zero_dm,
                                         channel_flag_sigma=channel_flag_sigma,
-                                        zero_dm_threshold_sigma=zero_dm_threshold_sigma)
+                                        zero_dm_threshold_sigma=zero_dm_threshold_sigma,
+                                        encoder_threshold=orchestrator.encoder_threshold,
+                                        max_spike_occupancy=orchestrator.max_spike_occupancy)
 
         cands = orchestrator.run_chunk(spec, sample_start, chunk_idx, native_overlap,
                                        power_tracker=power_tracker)

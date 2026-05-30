@@ -144,6 +144,18 @@ def main():
                              "the detection threshold: with F=0.15 a lone fire in a "
                              "W=64 window gives SNR≈0.8 while a real FRB cluster gives "
                              "SNR≈20. Ignored in graded/float mode. (default: 0.15)")
+    parser.add_argument("--max-spike-occupancy", type=float, default=0.0,
+                        metavar="F",
+                        help="Maximum allowed per-channel firing rate in [0, 1] before encoding. "
+                             "Channels exceeding this fraction are zeroed (narrowband RFI that "
+                             "variance flagging misses). 0 = disabled (default). "
+                             "Recommended for binary mode: 0.20–0.25.")
+    parser.add_argument("--min-smearing-factor", type=float, default=0.0,
+                        metavar="F",
+                        help="Minimum boxcar width floor as a fraction of intra-channel "
+                             "smearing at each DM. Eliminates implausibly narrow detections "
+                             "at high DM (e.g. width=1 at DM=2000 is unphysical). "
+                             "0 = disabled (default). Recommended for binary mode: 0.5–1.0.")
     # RFI mitigation
     parser.add_argument("--zero-dm", action="store_true",
                         help="Enable full zero-DM subtraction (unconditionally removes "
@@ -227,6 +239,8 @@ def main():
             t_cluster_radius=64,
             minimum_members=args.minimum_members,
             binary_noise_floor=args.binary_noise_floor,
+            max_spike_occupancy=args.max_spike_occupancy,
+            min_boxcar_smearing_factor=args.min_smearing_factor,
         )
         orchestrator.resource_summary(verbose=True)
         print(f"  Built in {time.time()-t0:.1f}s")

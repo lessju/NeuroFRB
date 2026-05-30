@@ -29,23 +29,29 @@ from .encoders import (
     float_encode,
     iaf_encode,
     graded_encode,
-    multi_threshold_encode,
     multi_rate_encode,
-    combined_multi_feature_encode,
 )
 from .matched_filters import (
     boxcar_matched_filter,
     boxcar_matched_filter_dm_scaled,
+    boxcar_matched_filter_dm_scaled_fast,
     measure_noise_sigma,
     detection_significance,
 )
 from .direct import direct_dedisperse, direct_dedisperse_grid
 from .taylor import TaylorPlan, run_taylor
 from .fdmt import FDMTPlan, run_fdmt
-from .snd import SNDPlan, run_snd, make_log_dm_grid, make_uniform_dm_grid, make_cluster_partition
-from .snd_gated import GatedSNDPlan, build_gated_plan, run_gated_snd
+from .snd import SNDPlan, make_log_dm_grid, make_uniform_dm_grid, make_cluster_partition
+from .cython.snd import run_snd
 from .sigproc import SigprocHeader, SigprocReader, read_sigproc_header
-from .rfi import preprocess_filterbank, flag_channels, flag_channels_windowed, zero_dm_filter, thresholded_zero_dm_filter
+from .rfi import (
+    preprocess_filterbank,
+    flag_channels,
+    flag_channels_windowed,
+    flag_high_occupancy_channels,
+    zero_dm_filter,
+    thresholded_zero_dm_filter,
+)
 from .streaming import (
     Candidate,
     StreamingPipelineConfig,

@@ -311,7 +311,7 @@ The **Mode variation** column describes how the stage differs between graded/flo
 
 *Stages 1–3 are off-chip setup*, not real-time computation. The neuromorphic chip receives pre-calibrated encoding parameters (μ, σ per channel) written once per chunk; the on-chip encoding neurons simply apply them.
 
-*Stages 4–8 are purely SNN*, operating on integer spike counts through configurable per-synapse delays and threshold neurons — the core neuromorphic primitives. No floating-point is required anywhere in the SND tree in binary or graded mode. In binary mode (Stages 6 and 8 active), every node output is {0, 1}; in graded mode (`graded_cap=15`), nodes accumulate integer counts in [0, 15] — 4-bit integers suffice at every level regardless of branching factor, since the cap is applied after each accumulation. Float mode (Stage 6 and 8 omitted) propagates full float32 and requires the co-processor for threshold normalisation.
+*Stages 4–8 are purely SNN*, operating on integer spike counts through configurable per-synapse delays and threshold neurons — the core neuromorphic primitives. No floating-point is required anywhere in the SND tree in binary or graded mode. In binary mode (Stages 6 and 8 active), every node output is {0, 1}; in graded mode (`graded_cap > 0`), nodes accumulate integer counts capped at `graded_cap` — the cap must exceed the expected noise-level accumulation at the root to avoid saturation (see Section 2.10 for the cap-to-bit-width mapping). Float mode (Stages 6 and 8 omitted) propagates full float32 and requires the co-processor for threshold normalisation.
 
 *Stage 10 is the key bifurcation between modes.* In binary mode, the detection threshold is a pre-configured integer comparison executable on-chip with no co-processor involvement. In float mode, the co-processor computes the per-row variance estimate and SNR normalisation. The binary mode pipeline from encoding through detection (Stages 4–11) is therefore implementable entirely within the SNN neurocore fabric, with the host CPU only needed for calibration (Stage 3) and post-processing (Stages 12–15).
 
@@ -352,23 +352,34 @@ Use `PowerModel.spinnaker2()` or `PowerModel.loihi2()` for hardware-specific est
 
 **History buffer bit-width (three tree modes).** The SND tree operates in one of three modes selected by the `graded_cap`, `leaf_threshold`, and `internal_threshold` parameters:
 
-| Mode | Parameter | Node output | History bits | ~Buffer size (NC) | Fits in SpiNNaker 2 SRAM? |
+| Mode | Parameter | Node output | Bits/sample | ~Buffer size (NC, 5-band) | Fits in SpiNNaker 2 SRAM? |
 |---|---|---|---|---|---|
-| **A — Binary** | `leaf_threshold > 0` or `internal_threshold > 0` | {0, 1} | 1-bit (8-bit byte-aligned) | ~19.3 MB | Marginal (19 MB capacity) |
-| **B — Graded** | `graded_cap = 15`, thresholds = 0 | 0 … 15 (4-bit count) | 4-bit (8-bit byte-aligned) | ~9.6 MB | Yes |
-| **C — Float** | all zero | float32 | 32-bit | ~77 MB | No (~4× over capacity) |
+| **A — Binary** | `leaf_threshold > 0` or `internal_threshold > 0` | {0, 1} | 1-bit packed | ~4.6 MB | Yes (< 19 MB) |
+| **B — Graded (cap ≤ 15)** | `graded_cap ≤ 15`, thresholds = 0 | 0 … cap (4-bit) | 4-bit packed | ~18.2 MB | Marginal (~19 MB) |
+| **B — Graded (cap = 128)** | `graded_cap = 128`, thresholds = 0 | 0 … 128 (8-bit) | 8-bit | ~36.3 MB | No (DRAM) |
+| **C — Float** | all zero | float32 | 32-bit | ~145 MB | No (DRAM) |
 
-The theoretical 1-bit and 4-bit packed values are converted to their byte-aligned counterparts for the buffer size estimate (hardware minimum addressable unit). Graded mode (4-bit cap=15) is the most attractive: it provides more dynamic range than binary while keeping the history buffer well within SpiNNaker 2's 19 MB on-chip SRAM — avoiding the expensive DRAM access path entirely.
+**How the buffer size is computed.** Each SND node maintains one ring buffer per DM config (one per DM trial assigned to that node). The depth of each ring buffer is the maximum inter-level shift any parent node will ever read from it, derived exactly from the tree structure via `compute_neuron_history_depths()`. The total bytes for a node across all its $M$ configs is:
 
-At 8-bit binary, the Northern Cross history buffer is at the edge of SpiNNaker 2's 19 MB on-chip SRAM. Graded mode (4-bit, ~9.6 MB) comfortably fits on-chip, changing the dominant power term from ~3.5 W (DRAM) to ~35 mW (SRAM) — a 100× reduction relative to float mode.
+$$\text{bytes}_\text{node} = \sum_{m=1}^{M} \left\lceil \frac{d_m \times b_\text{out}}{8} \right\rceil$$
+
+where $d_m$ is the ring buffer depth (in scrunched samples) for DM config $m$ and $b_\text{out}$ is the bits-per-sample for the tree mode. The $\lceil \cdot / 8 \rceil$ rounds each ring buffer to the nearest byte independently — ring buffers for different DM configs cannot share the same byte because they are accessed via independent pointers. The input-spike ring buffer (one bit per channel per sample, mode-independent) is computed separately as $\lceil N_\text{chan} \times d_\text{cluster} / 8 \rceil$ bytes.
+
+**Bit-packing feasibility.** Packing binary (1-bit) or graded (4-bit) outputs sub-byte requires bit-masking at read/write. This is feasible on both target platforms: Loihi 2 natively supports 1-bit compartment state; SpiNNaker 2 ARM cores handle it in software with shift-and-mask instructions. The hardware word size is still the minimum addressable unit (1 byte), so each ring buffer is byte-aligned at its start — only within a single ring buffer are bits packed.
+
+**Graded cap selection.** The cap must exceed the expected noise-level accumulation at the root to avoid constant saturation (zero output variance → undefined SNR). For branching factor $B = 8$, cluster size $C = 4$, and encoder fire rate $p$, the expected root accumulation is approximately $B^{L-1} \times C \times p$ where $L$ is the number of tree levels. At $p = 0.15$ (encoder threshold $1\sigma$) and $L = 3$: expected $\approx 64 \times 4 \times 0.15 \approx 38$. Cap $= 15$ (4-bit) saturates at level 2 and above; cap $= 128$ (8-bit) provides sufficient headroom. The bit-width of the history buffer is determined automatically as $b_\text{out} = \lceil \log_2(\text{cap} + 1) \rceil$ rounded up to the nearest hardware-natural width $\{1, 2, 4, 8\}$ bits (computed by `_round_to_hw_bits()` in `multirate.py`).
+
+**SRAM distribution across chips.** On SpiNNaker 2, the 19 MB is a single flat on-chip SRAM pool shared across all 152 ARM PEs via the on-chip interconnect. The entire history buffer is accessible to all PEs without going off-chip, provided the total fits within 19 MB. Binary mode (4.6 MB) comfortably fits; graded mode with cap = 128 (36.3 MB) does not and requires DRAM access. On Loihi 2, SRAM is distributed per neurocore (128 cores, each with ~8 KB local SRAM). Each neuron's ring buffer lives in its core's private SRAM; the 960 KB aggregate (120 × 8 KB) is not a shared pool. Even binary mode (4.6 MB) far exceeds the Loihi 2 aggregate on-chip SRAM and requires on-package DRAM. The SRAM boundary check in `PowerModel` is therefore primarily meaningful for SpiNNaker 2.
+
+Binary mode is the only configuration that achieves both correct detection (no saturation) and on-chip SRAM storage on SpiNNaker 2, enabling the 100× power reduction from SRAM vs DRAM access.
 
 **Relation to fan-out.** The dynamic term counts one energy unit per spike per neuron (fan-out = 1). The precise cost is proportional to the actual fan-out: each spike traverses one synapse per post-synaptic target. For SND internal nodes with branching factor $B$, the actual cost is higher by a factor of $B/2$ on average. Treat the reported dynamic power as a lower bound and multiply by $B/2$ (typically ×4 for $B = 8$) for an upper bound.
 
-**DRAM dominance (float mode).** The history ring-buffer (Section 2.9) is read every scrunched timestep regardless of firing activity. For Northern Cross float mode (~77 MB, 32-bit words at 7.25 kHz):
+**DRAM dominance (float mode).** The history ring-buffer (Section 2.9) is read every scrunched timestep regardless of firing activity. For Northern Cross float mode (~145 MB, 32-bit words at 7.25 kHz):
 
-$$P_\mathrm{DRAM} \approx 19.3 \times 10^6 \;\mathrm{words} \times 7246 \;\mathrm{Hz} \times 25 \;\mathrm{pJ} \times 10^{-12} \approx 3.5 \;\mathrm{W}$$
+$$P_\mathrm{DRAM} \approx 36.3 \times 10^6 \;\mathrm{words} \times 7246 \;\mathrm{Hz} \times 25 \;\mathrm{pJ} \times 10^{-12} \approx 6.6 \;\mathrm{W}$$
 
-This dwarfs all dynamic and leakage terms at binary/graded operating points ($p_\mathrm{root} \approx 0.015\%$), where the dynamic power is $\lesssim 1$ mW. Reducing the history buffer to on-chip SRAM (graded mode, ~9.6 MB) is therefore the highest-leverage architectural optimisation.
+This dwarfs all dynamic and leakage terms at binary operating points ($p_\mathrm{root} \approx 0.015\%$), where the dynamic power is $\lesssim 1$ mW. Moving the history buffer to on-chip SRAM (binary mode, ~4.6 MB) is therefore the highest-leverage architectural optimisation — the only NC mode that fits on SpiNNaker 2's 19 MB on-chip SRAM without DRAM access.
 
 #### 2.10.2 Hardware Accuracy Notes
 
@@ -382,7 +393,7 @@ The model gives order-of-magnitude estimates. The following known sources of err
 
 **Known underestimates:**
 - *Fan-out × B/2*: internal node dynamic power should be multiplied by $B/2$ (≈ ×4 for $B = 8$). The model explicitly notes this and labels the dynamic total as a lower bound.
-- *Byte alignment*: 8-bit is the hardware minimum; actual memory controllers may pad to 32-bit or 64-bit bus width, making the effective access larger. Treat 8-bit as optimistic.
+- *Bus width padding*: the model assumes 1-byte addressable access for sub-byte packed storage. Physical memory controllers typically access 32-bit or 64-bit words; a 1-byte ring-buffer read still pays for a full cache-line or bus transaction. The sub-byte sizes are therefore optimistic lower bounds on effective access energy.
 - *Matched filter power*: the MF is tracked as a stage but its hardware implementation (partial-sum tree) has higher fan-in than modelled; the MF dynamic power is also a lower bound.
 
 **Known missing terms:**
@@ -416,10 +427,10 @@ History ring-buffers are registered separately via `record_dram_buffer()` and ap
 | C — Float | delta, $\theta = 1.0\sigma$ | ~16% | ~50% | ~50% | DRAM (float, ~77 MB off-chip) |
 | C — Float | delta, $\theta = 1.5\sigma$ | ~7% | ~23% | ~23% | DRAM |
 | C — Float | thermo (5 streams) | ~80% | ~99% | ~99% | Dynamic + DRAM (not used in current pipeline) |
-| B — Graded | delta, $\theta = 1.5\sigma$ | ~7% | ~23% | count ≤ 15 | SRAM (~9.6 MB on-chip, ×100 cheaper) |
-| A — Binary | delta, $\theta = 1.5\sigma$, $K=2$ | ~7% | ~2.3% | ~0.015% | SRAM state (binary, ~19.3 MB marginal) |
+| B — Graded (cap=128) | delta, $\theta = 1.5\sigma$ | ~7% | ~23% | count ≤ 128 | DRAM (8-bit, ~36.3 MB, off-chip) |
+| A — Binary | delta, $\theta = 1.5\sigma$, $K=2$ | ~7% | ~2.3% | ~0.015% | SRAM (1-bit packed, ~4.6 MB, on-chip ✓) |
 
-Graded mode (mode B, `graded_cap=15`) is the most hardware-efficient option: it preserves per-node count information (4-bit dynamic range) while keeping the history buffer well within SpiNNaker 2's 19 MB on-chip SRAM. Binary mode (mode A, $K_\mathrm{leaf}=2, K_\mathrm{int}=2$) achieves the lowest root fire rate ($p_\mathrm{root} \approx 0.015\%$) at the cost of a marginal SRAM fit, and sensitivity loss due to binarisation cascading through the tree.
+Binary mode (mode A) is the only configuration that achieves both correct detection (no saturation) and on-chip SRAM storage on SpiNNaker 2. Graded mode with a cap large enough to avoid saturation ($\geq 128$ for $B=8$, $C=4$, $L=3$) requires 8-bit history buffers (~36.3 MB) that exceed SpiNNaker 2's 19 MB on-chip SRAM, negating its power advantage over float mode. A smaller cap (e.g.\ cap=15) would fit on-chip but saturates the tree at level 2+ when the expected noise accumulation exceeds the cap.
 
 #### 2.10.5 Usage
 
@@ -569,34 +580,35 @@ Bands 1–5 ($\delta t \geq 276$ µs) are within reach of standard SpiNNaker 2 s
 
 #### 4.1.6 Resource Utilisation
 
-The full 6-band pipeline (encoding + SND trees, excluding matched filter and detection) requires:
+The full 5-band pipeline (encoding + SND trees, excluding matched filter and detection) requires:
 
 | Resource | Value |
 |---|---|
-| Total encoding neurons | 6 144 |
-| Total SND neurons | 124 680 |
-| Total SND synapses (delta) | 925 956 |
-| History buffer — binary (1-bit/entry) | ~2.4 MB |
-| History buffer — graded (4-bit/entry) | ~9.6 MB |
-| History buffer — float (32-bit/entry) | ~77 MB |
-| Spike input buffer (1-bit/sample) | ~5 KB |
-| SND neuron/synapse memory¹ | ~5.7 MB |
-| **Total — binary mode** | **~8.1 MB** |
-| **Total — graded mode** | **~15.3 MB** |
-| **Total — float mode** | **~83 MB** |
+| Total encoding neurons | 5 120 |
+| Total SND neurons | 138 880 |
+| Total SND synapses (delta) | 1 007 880 |
+| History buffer — binary (1-bit packed/entry)¹ | ~4.6 MB |
+| History buffer — graded cap=15 (4-bit/entry)¹ | ~18.2 MB |
+| History buffer — graded cap=128 (8-bit/entry)¹ | ~36.3 MB |
+| History buffer — float (32-bit/entry)¹ | ~145 MB |
+| Spike input buffer (1-bit/sample, all modes) | ~8 KB |
+| SND neuron/synapse memory² | ~5.9 MB |
+| **Total — binary mode** | **~10.5 MB** |
+| **Total — graded cap=15** | **~24.1 MB** |
+| **Total — float mode** | **~151 MB** |
 
-¹ Tight bounds: 1 B/neuron (binary), 2 B/neuron (graded), 8 B/neuron (float); 6 B/synapse across all modes (4 B routing key + 2 B delay, no weight field). Computed by `snd_neuron_state_bytes()` and `snd_synapse_bytes()` in `multirate.py`.
+¹ Each DM config's ring buffer is byte-rounded independently: $\sum_m \lceil d_m \times b_\text{out} / 8 \rceil$ bytes per node, summed across all nodes and bands. See Section 2.10 for the formula.
+² Tight bounds: 1 B/neuron (binary), 2 B/neuron (graded), 8 B/neuron (float); 6 B/synapse across all modes (4 B routing key + 2 B delay, no weight field). Computed by `snd_neuron_state_bytes()` and `snd_synapse_bytes()` in `multirate.py`.
 
-Per-band breakdown:
+Per-band breakdown (history buffer shown for binary 1-bit / graded 4-bit / float 32-bit):
 
-| Band ($S$) | SND neurons | SND synapses | History (MB) |
-|---|---|---|---|
-| 1 | 37 987 | 283 708 | 8.77 |
-| 2 | 19 566 | 145 096 | 6.83 |
-| 4 | 20 270 | 150 628 | 7.10 |
-| 8 | 20 595 | 153 152 | 7.22 |
-| 16 | 20 632 | 153 464 | 7.23 |
-| 32 | 5 630 | 39 908 | 1.39 |
+| Band ($S$) | DM range | SND neurons | SND synapses | Hist: bin | Hist: grad(15) | Hist: float |
+|---|---|---|---|---|---|---|
+| 1 | 10–289 | 57 532 | 432 120 | 1.46 MB | 5.77 MB | 46.0 MB |
+| 2 | 290–578 | 21 183 | 159 052 | 0.94 MB | 3.74 MB | 29.8 MB |
+| 4 | 579–1156 | 21 427 | 160 916 | 0.95 MB | 3.77 MB | 30.1 MB |
+| 8 | 1157–2311 | 21 514 | 161 620 | 0.96 MB | 3.79 MB | 30.3 MB |
+| 16 | 2312–3002 | 5 904 | 55 052 | 0.29 MB | 1.12 MB | 9.0 MB |
 
 The matched filter and detection layers add approximately 9 000 neurons and 20 000 synapses.
 
@@ -613,7 +625,7 @@ Switching from delta to thermo encoding increases total synapses by a factor of 
 
 **Current limitations.**
 
-*History buffer memory.* The 38.5 MB history buffer is the dominant cost. Each tree node stores up to $d_n$ samples (Section 2.4.4), and $d_n \propto K_\mathrm{DM} \cdot \mathrm{DM} / f_c^2$. At 408 MHz the delays per unit DM are $(1420/408)^2 \approx 12\times$ larger than at 1.4 GHz, so the buffer is 12× larger than a comparable high-frequency pipeline for the same DM search range. Band 0 alone requires 8.77 MB, exceeding the local SRAM of any single neuromorphic core and requiring DRAM offload or distributed storage across cores.
+*History buffer memory.* The float-mode history buffer (~145 MB) is the dominant cost. Each tree node stores up to $d_n$ samples (Section 2.4.4), and $d_n \propto K_\mathrm{DM} \cdot \mathrm{DM} / f_c^2$. At 408 MHz the delays per unit DM are $(1420/408)^2 \approx 12\times$ larger than at 1.4 GHz, so the buffer is 12× larger than a comparable high-frequency pipeline for the same DM search range. In binary mode (1-bit packed, ~4.6 MB total), the buffer fits within SpiNNaker 2's 19 MB on-chip SRAM; Band 0 alone requires 1.46 MB.
 
 *Processing chunk size.* The 42,500-sample minimum overlap (5.87 s) forces chunk sizes of 60,000–100,000 samples (8–14 s) in practice, setting the minimum detection latency. Limiting the DM search to 1000 pc cm⁻³ would reduce the sweep to ~14,200 samples (1.96 s) and cut the chunk size by 3×.
 
@@ -623,7 +635,7 @@ Switching from delta to thermo encoding increases total synapses by a factor of 
 
 **Potential improvements.**
 
-*~~Reduce history buffer bitwidth~~* (**implemented**). The history buffer uses mode-appropriate precision: 1-bit (binary), 4-bit (graded), 32-bit (float). Neuron state and synapse delay fields similarly use tight bit widths; see the resource table footnote and `multirate.py:snd_neuron_state_bytes()`, `snd_synapse_bytes()`.
+*~~Reduce history buffer bitwidth~~* (**implemented**). The history buffer uses mode-appropriate precision: 1-bit packed (binary), $\lceil\log_2(\text{cap}+1)\rceil$ bits rounded to a hardware-natural width (graded, cap-dependent), or 32-bit (float). Neuron state and synapse delay fields similarly use tight bit widths; see the resource table footnote and `multirate.py:snd_neuron_state_bytes()`, `snd_synapse_bytes()`.
 
 *DM grid coarsening.* Spacings as fine as 0.09 pc cm⁻³ near DM = 10 are finer than needed for extragalactic FRBs. A coarser grid at low DM would reduce Band 0 neuron count proportionally.
 
@@ -633,15 +645,15 @@ Switching from delta to thermo encoding increases total synapses by a factor of 
 
 SpiNNaker 2 is manufactured by IMEC in 22 nm FD-SOI. Each chip contains 152 Arm M4F cores grouped in QPE tiles of 4 cores. Each core supports ~1000 neurons and ~16,000 synapses in a typical SNN workload.
 
-The $C = 4$ cluster partitioning aligns naturally with the QPE tile: one QPE tile processes one leaf cluster. With 124,680 SND neurons at ~1000 neurons/core, the SND trees require approximately **125 cores** (~1 SpiNNaker 2 chip). Including matched filtering and detection, the full pipeline is estimated at **~3 SpiNNaker 2 chips** by neuron count. The bottleneck in binary mode is memory: the ~2.4 MB history buffer fits comfortably within SpiNNaker 2's 19 MB on-chip SRAM; the ~5.7 MB neuron/synapse table (tight bounds) adds a further ~5.7 MB, giving a total memory requirement of ~8.1 MB — well within a single chip's SRAM.
+The $C = 4$ cluster partitioning aligns naturally with the QPE tile: one QPE tile processes one leaf cluster. With 138,880 SND neurons at ~1000 neurons/core, the SND trees require approximately **139 cores** (~1 SpiNNaker 2 chip). Including matched filtering and detection, the full pipeline is estimated at **~1–2 SpiNNaker 2 chips** by neuron count. In binary mode the total memory footprint is ~10.5 MB (4.6 MB history + 5.9 MB neuron/synapse), fitting comfortably within a single chip's 19 MB shared on-chip SRAM pool. Graded mode with cap=128 (36.3 MB history) exceeds the on-chip limit and requires DRAM access.
 
-The 38.5 MB history buffer exceeds the 1 MB local SRAM per core; Band 0 (8.77 MB) must be distributed across ~9 cooperative cores or offloaded to external DRAM. Band 0 real-time feasibility requires the mitigation strategies described in Section 4.1.5.
+Band 0 ($\delta t = 138$ µs) has the deepest ring buffers (1.46 MB in binary). The SpiNNaker 2 global synchronization constraint (Section 4.1.5) may require Band 0 to use quasi-asynchronous local operation or an FPGA front-end.
 
 #### 4.1.8 Intel Loihi 2 Mapping
 
 Intel Loihi 2 (Intel 4 process, 31 mm²) contains 1 million programmable neuron compartments and 120 neurocore tiles, each with 8 KB local SRAM, plus on-package LPDDR4 DRAM accessible via Lakemont management cores. The chip supports configurable per-synapse delays, directly matching the SND delay-line requirement.
 
-With 131,680 total neurons (SND + encoding + detection), the pipeline fits within a **single Loihi 2 chip** by neuron count. The 38.5 MB history buffer far exceeds the 960 KB aggregate on-chip SRAM (120 × 8 KB) and must be offloaded to on-package DRAM. Under this arrangement the pipeline fits on **1–2 Loihi 2 chips**. All six bands can run in real time (Section 4.1.5).
+With ~144,000 total neurons (SND + encoding + detection), the pipeline fits within a **single Loihi 2 chip** by neuron count. Loihi 2's SRAM is distributed per core (128 cores × 8 KB each = 960 KB aggregate), and each neuron's ring buffer lives in its core's private SRAM — the 4.6 MB binary history buffer far exceeds the entire aggregate and must be offloaded to on-package DRAM regardless of mode. Under this arrangement the pipeline fits on **1 Loihi 2 chip**. All five bands can run in real time (Section 4.1.5). The SRAM/DRAM boundary in `PowerModel.loihi2()` therefore has no bearing on binary vs graded choice for this platform — both require DRAM access.
 
 ---
 

@@ -248,6 +248,9 @@ def _process_one(work: tuple) -> tuple[str, bool, str | None]:
                 boxcar_widths_base=(1, 2, 4, 8, 16, 32, 64, 128, 256, 512),
                 boxcar_smearing_factor=cfg["boxcar_smearing"],
                 minimum_members=cfg["minimum_members"],
+                binary_noise_floor=cfg["binary_noise_floor"],
+                max_spike_occupancy=cfg["max_spike_occupancy"],
+                min_boxcar_smearing_factor=cfg["min_smearing_factor"],
             )
             zero_dm_active = cfg["zero_dm"] or (cfg["zero_dm_threshold"] is not None)
             candidates = process_filterbank_stream_multirate(
@@ -397,6 +400,23 @@ def main() -> None:
                              "FRBs are left untouched. Recommended: 3.0.")
     parser.add_argument("--channel-flag-sigma", type=float, default=5.0,
                         help="Channel flagging MAD threshold (0 to disable, default 5.0)")
+    parser.add_argument("--binary-noise-floor", type=float, default=0.15,
+                        metavar="F",
+                        help="Per-row sigma floor for binary mode matched filter "
+                             "(leaf_threshold > 0 or internal_threshold > 0). "
+                             "Prevents isolated noise fires from exceeding threshold. "
+                             "Ignored in graded/float mode. (default: 0.15)")
+    parser.add_argument("--max-spike-occupancy", type=float, default=0.0,
+                        metavar="F",
+                        help="Maximum allowed per-channel firing rate in [0, 1] before encoding. "
+                             "Channels exceeding this fraction are zeroed (narrowband RFI that "
+                             "variance flagging misses). 0 = disabled (default). "
+                             "Recommended for binary mode: 0.20–0.25.")
+    parser.add_argument("--min-smearing-factor", type=float, default=0.0,
+                        metavar="F",
+                        help="Minimum boxcar width floor as a fraction of intra-channel "
+                             "smearing at each DM. 0 = disabled (default). "
+                             "Recommended for binary mode: 0.5–1.0.")
     parser.add_argument("--veto-window-ms", type=float, default=100.0,
                         help="Temporal coincidence veto window in ms (default 100.0)")
     parser.add_argument("--veto-min-dm-span", type=int, default=500,
@@ -503,6 +523,9 @@ def main() -> None:
         "zero_dm": args.zero_dm,
         "zero_dm_threshold": args.zero_dm_threshold,
         "channel_flag_sigma": args.channel_flag_sigma,
+        "binary_noise_floor": args.binary_noise_floor,
+        "max_spike_occupancy": args.max_spike_occupancy,
+        "min_smearing_factor": args.min_smearing_factor,
         "veto_window_ms": args.veto_window_ms,
         "veto_min_dm_span": args.veto_min_dm_span,
         "verbose": args.verbose,

@@ -191,8 +191,18 @@ def process_filterbank_stream(
         )
 
     if power_tracker is not None:
-        from .multirate import history_buffer_bytes as _history_buffer_bytes
-        _, _, hist_bytes = _history_buffer_bytes(config.snd_plan, config.instrument.n_chan)
+        import math as _math
+        from .multirate import history_buffer_bytes as _history_buffer_bytes, _round_to_hw_bits
+        _binary = config.leaf_threshold > 0 or config.internal_threshold > 0
+        if _binary:
+            _out_bits = 1
+        elif config.graded_cap > 0:
+            _out_bits = _round_to_hw_bits(_math.ceil(_math.log2(config.graded_cap + 1)))
+        else:
+            _out_bits = 32
+        _, _, hist_bytes = _history_buffer_bytes(
+            config.snd_plan, config.instrument.n_chan, output_bits=_out_bits
+        )
         power_tracker.record_dram_buffer("History", hist_bytes, config.instrument.dt_ms)
 
     all_candidates = []

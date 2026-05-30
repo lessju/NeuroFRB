@@ -149,12 +149,43 @@ def zero_dm_filter(spec: np.ndarray) -> np.ndarray:
     return out
 
 
+def flag_high_occupancy_channels(
+    spec: np.ndarray,
+    encoder_threshold: float,
+    max_occupancy: float,
+) -> np.ndarray:
+    """Return (n_chan,) bool mask of channels whose firing rate exceeds max_occupancy.
+
+    A channel 'fires' when its z-scored value exceeds encoder_threshold.  Channels
+    with firing rate > max_occupancy are persistently active RFI sources that
+    variance-based flagging misses because their amplitude variance is not anomalous
+    — only their threshold-crossing rate is.
+
+    Parameters
+    ----------
+    spec : (n_chan, n_t) array — preprocessed filterbank chunk (any units).
+    encoder_threshold : sigma threshold for a sample to 'fire' (same value as the
+        delta encoder threshold).
+    max_occupancy : maximum allowed firing rate in [0, 1].
+
+    Returns
+    -------
+    (n_chan,) bool array — True for channels exceeding max_occupancy.
+    """
+    mean = spec.mean(axis=1, keepdims=True)
+    std = np.maximum(spec.std(axis=1, keepdims=True), 1e-9)
+    firing_rate = ((spec - mean) / std > encoder_threshold).mean(axis=1)
+    return firing_rate > max_occupancy
+
+
 def preprocess_filterbank(
     spec: np.ndarray,
     zero_dm: bool = True,
     channel_flag_sigma: float = 5.0,
     window_size: int = 0,
     zero_dm_threshold_sigma: float | None = None,
+    encoder_threshold: float = 0.0,
+    max_spike_occupancy: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Apply channel flagging and zero-DM subtraction to a filterbank chunk.
 
@@ -165,6 +196,10 @@ def preprocess_filterbank(
     -------------------
     1. Flag persistently bad channels over the full chunk (high-variance outliers);
        replace them with the per-time mean of surviving channels.
+    1b. If max_spike_occupancy > 0 and encoder_threshold > 0, flag channels whose
+       per-sample firing rate (fraction of samples exceeding encoder_threshold in
+       z-score) exceeds max_spike_occupancy.  Targets narrowband RFI that is not
+       a variance outlier but fires excessively after thresholding.
     2. If window_size > 0, flag (channel, sub-window) pairs that are outliers
        within each sub-window — catching short-duration RFI and saturation events
        that are invisible to the global variance test.  Replace flagged cells with
@@ -185,6 +220,10 @@ def preprocess_filterbank(
         skips windowed flagging; the whole-chunk test still runs.
     zero_dm_threshold_sigma : when set (and zero_dm=True), use the thresholded
         variant instead of full subtraction.  Recommended value: 3.0.
+    encoder_threshold : delta-encoder threshold in sigma units.  Required for
+        occupancy flagging; ignored if max_spike_occupancy == 0.
+    max_spike_occupancy : maximum allowed per-channel firing rate in [0, 1].
+        0 (default) disables occupancy flagging.  Recommended: 0.20–0.25.
 
     Returns
     -------
@@ -204,6 +243,16 @@ def preprocess_filterbank(
             clean[bad_1d] = good_mean
 
     bad_mask = np.broadcast_to(bad_1d[:, np.newaxis], (n_chan, n_t)).copy()
+
+    # Step 1b: occupancy flagging — channels firing too frequently at enc threshold
+    if max_spike_occupancy > 0.0 and encoder_threshold > 0.0:
+        occ_bad = flag_high_occupancy_channels(clean, encoder_threshold, max_spike_occupancy)
+        occ_bad &= ~bad_1d  # don't re-flag channels already masked in step 1
+        if occ_bad.any():
+            good_clean = ~bad_1d & ~occ_bad
+            clean[occ_bad] = clean[good_clean].mean(axis=0) if good_clean.any() else 0.0
+        bad_1d |= occ_bad
+        bad_mask |= occ_bad[:, np.newaxis]
 
     # Step 2: windowed flagging for transient RFI / saturation
     if window_size > 0 and channel_flag_sigma > 0:

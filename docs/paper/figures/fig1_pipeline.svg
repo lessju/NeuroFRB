@@ -1,0 +1,1110 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!--
+  fig1_pipeline.svg  —  Multi-rate SND pipeline architecture (generic)
+  Canvas: 1120 × 500
+  Multi-rate box: x=290 to x=830  (centre x=560)
+  Band rows centred at y=158 (S=1), y=250 (Sₖ), y=342 (Sₙ)
+-->
+
+<svg
+   width="612.69617"
+   height="813.72626"
+   viewBox="0 0 612.69617 813.72626"
+   font-family="Arial, Helvetica, sans-serif"
+   version="1.1"
+   id="svg226"
+   sodipodi:docname="fig1_pipeline.svg"
+   inkscape:version="1.1.2 (0a00cf5339, 2022-02-04)"
+   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg">
+  <sodipodi:namedview
+     id="namedview228"
+     pagecolor="#ffffff"
+     bordercolor="#666666"
+     borderopacity="1.0"
+     inkscape:pageshadow="2"
+     inkscape:pageopacity="0.0"
+     inkscape:pagecheckerboard="0"
+     showgrid="false"
+     inkscape:zoom="0.89688249"
+     inkscape:cx="190.66043"
+     inkscape:cy="329.4746"
+     inkscape:window-width="2490"
+     inkscape:window-height="1016"
+     inkscape:window-x="70"
+     inkscape:window-y="27"
+     inkscape:window-maximized="1"
+     inkscape:current-layer="svg226" />
+  <!-- ── Shared arrow markers ────────────────────────────────── -->
+  <defs
+     id="defs8">
+    <marker
+       style="overflow:visible"
+       id="Arrow2Mend"
+       refX="0"
+       refY="0"
+       orient="auto"
+       inkscape:stockid="Arrow2Mend"
+       inkscape:isstock="true">
+      <path
+         transform="scale(-0.6)"
+         d="M 8.7185878,4.0337352 -2.2072895,0.01601326 8.7185884,-4.0017078 c -1.7454984,2.3720609 -1.7354408,5.6174519 -6e-7,8.035443 z"
+         style="fill:context-stroke;fill-rule:evenodd;stroke:context-stroke;stroke-width:0.625;stroke-linejoin:round"
+         id="path13794" />
+    </marker>
+    <marker
+       style="overflow:visible"
+       id="Arrow2Lend"
+       refX="0"
+       refY="0"
+       orient="auto"
+       inkscape:stockid="Arrow2Lend"
+       inkscape:isstock="true">
+      <path
+         transform="matrix(-1.1,0,0,-1.1,-1.1,0)"
+         d="M 8.7185878,4.0337352 -2.2072895,0.01601326 8.7185884,-4.0017078 c -1.7454984,2.3720609 -1.7354408,5.6174519 -6e-7,8.035443 z"
+         style="fill:context-stroke;fill-rule:evenodd;stroke:context-stroke;stroke-width:0.625;stroke-linejoin:round"
+         id="path13788" />
+    </marker>
+    <!-- main flow arrow (filterbank→enc, enc→box, spine→merge, merge→list) -->
+    <marker
+       id="A"
+       markerWidth="7"
+       markerHeight="5.5"
+       refX="6.5"
+       refY="2.75"
+       orient="auto">
+      <polygon
+         points="7,2.75 0,5.5 0,0 "
+         fill="#374151"
+         id="polygon2" />
+    </marker>
+    <!-- within-band step arrow -->
+    <marker
+       id="a"
+       markerWidth="6"
+       markerHeight="4.8000002"
+       refX="5.5"
+       refY="2.4000001"
+       orient="auto">
+      <polygon
+         points="6,2.4 0,4.8 0,0 "
+         fill="#374151"
+         id="polygon5" />
+    </marker>
+  </defs>
+  <!-- ══════════════════════════════════════════════════════════
+       BACKGROUND
+       ══════════════════════════════════════════════════════════ -->
+  <!-- ══════════════════════════════════════════════════════════
+       FILTERBANK  (x=12, y=203, 108×90, centre y=248)
+       ══════════════════════════════════════════════════════════ -->
+  <rect
+     width="612.69617"
+     height="813.72626"
+     fill="#ffffff"
+     id="rect10"
+     x="0"
+     y="0"
+     style="stroke-width:0.943558" />
+  <rect
+     x="199.86053"
+     y="112.98277"
+     width="108"
+     height="90"
+     rx="7"
+     fill="#e0f2fe"
+     stroke="#0284c7"
+     stroke-width="1.7"
+     id="rect12" />
+  <text
+     x="253.86053"
+     y="138.98276"
+     text-anchor="middle"
+     font-size="12px"
+     font-weight="bold"
+     fill="#075985"
+     id="text14">Filterbank</text>
+  <text
+     x="253.86053"
+     y="154.98276"
+     text-anchor="middle"
+     font-size="10px"
+     fill="#0369a1"
+     id="text16">chunk</text>
+  <text
+     x="253.86053"
+     y="170.98276"
+     text-anchor="middle"
+     font-size="10px"
+     fill="#0369a1"
+     font-style="italic"
+     id="text18">N₀ × nₜ</text>
+  <text
+     x="253.86053"
+     y="186.98276"
+     text-anchor="middle"
+     font-size="9px"
+     fill="#0369a1"
+     id="text20">(float32)</text>
+  <!-- filterbank → encoder -->
+  <line
+     x1="198.70471"
+     y1="151.13841"
+     x2="181.94208"
+     y2="151.13841"
+     stroke="#374151"
+     stroke-width="1.68488"
+     marker-end="url(#A)"
+     id="line22"
+     style="opacity:1;stroke-width:0.902207;stroke-linejoin:miter;stroke-miterlimit:3.83;stroke-dasharray:none;stroke-dashoffset:0;marker-end:url(#Arrow2Lend)" />
+  <!-- ══════════════════════════════════════════════════════════
+       ENCODER  (x=140, y=172, 126×152, centre y=248)
+       ══════════════════════════════════════════════════════════ -->
+  <g
+     id="g1669"
+     transform="translate(-392.47104,262.38484)">
+    <rect
+       x="446.13831"
+       y="-181.27306"
+       width="126"
+       height="152"
+       rx="7"
+       fill="#f0fdf4"
+       stroke="#16a34a"
+       stroke-width="1.7"
+       id="rect24" />
+    <text
+       x="509.13831"
+       y="-158.27306"
+       text-anchor="middle"
+       font-size="11px"
+       font-weight="bold"
+       fill="#14532d"
+       id="text26">Pre-processing</text>
+    <text
+       x="509.13831"
+       y="-143.27306"
+       text-anchor="middle"
+       font-size="10px"
+       fill="#166534"
+       id="text28">&amp; Encoding</text>
+    <line
+       x1="456.13831"
+       y1="-136.27306"
+       x2="562.13831"
+       y2="-136.27306"
+       stroke="#bbf7d0"
+       stroke-width="1"
+       id="line30" />
+    <text
+       x="458.13831"
+       y="-120.27306"
+       font-size="9px"
+       fill="#166534"
+       id="text32">• Robust z-score</text>
+    <text
+       x="458.13831"
+       y="-105.27306"
+       font-size="9px"
+       fill="#166534"
+       id="text34">• σ-clipping</text>
+    <text
+       x="458.13831"
+       y="-90.273064"
+       font-size="9px"
+       fill="#166534"
+       id="text36">• Channel flagging</text>
+    <rect
+       x="456.13831"
+       y="-82.273064"
+       width="106"
+       height="38"
+       rx="4"
+       fill="#dcfce7"
+       stroke="#16a34a"
+       stroke-width="1.1"
+       id="rect38" />
+    <text
+       x="509.13831"
+       y="-66.273064"
+       text-anchor="middle"
+       font-size="10px"
+       font-weight="bold"
+       fill="#15803d"
+       id="text40">δ-Encoder</text>
+    <text
+       x="509.13831"
+       y="-52.273064"
+       text-anchor="middle"
+       font-size="9px"
+       fill="#166534"
+       id="text42">threshold θ</text>
+  </g>
+  <text
+     x="114.41367"
+     y="242.74394"
+     text-anchor="middle"
+     font-size="9px"
+     fill="#9ca3af"
+     id="text44">spike raster</text>
+  <text
+     x="114.41367"
+     y="254.74394"
+     text-anchor="middle"
+     font-size="9px"
+     fill="#9ca3af"
+     id="text46">(binary / graded)</text>
+  <text
+     x="237.54112"
+     y="95.968155"
+     text-anchor="middle"
+     font-size="15.6789px"
+     fill="#9ca3af"
+     id="text46-3"
+     style="stroke-width:10.9752;stroke-miterlimit:3.83;stroke-dasharray:none"
+     transform="scale(1.0642094,0.93966469)"><tspan
+       style="fill:#000000;fill-opacity:1;stroke-width:10.9752;stroke-miterlimit:3.83;stroke-dasharray:none"
+       id="tspan14121">Input</tspan></text>
+  <text
+     x="416.0202"
+     y="90.673973"
+     text-anchor="middle"
+     font-size="15.004px"
+     fill="#9ca3af"
+     id="text46-3-5"
+     style="fill:#000000;fill-opacity:1;stroke-width:10.5028;stroke-miterlimit:3.83;stroke-dasharray:none"
+     transform="scale(1.0129397,0.98722559)">Output</text>
+  <!-- encoder → multi-rate box -->
+  <!-- ══════════════════════════════════════════════════════════
+       MULTI-RATE DASHED BOX   x=290 – 830, y=52 – 394
+       Title centred at x=560 (midpoint of box)
+       ══════════════════════════════════════════════════════════ -->
+  <rect
+     x="42.887939"
+     y="302.79895"
+     width="540"
+     height="342"
+     rx="8"
+     fill="#f8fafc"
+     stroke="#94a3b8"
+     stroke-width="1.3"
+     stroke-dasharray="7, 3"
+     id="rect50" />
+  <!-- Title centred in box -->
+  <text
+     x="312.88794"
+     y="324.79895"
+     text-anchor="middle"
+     font-size="13px"
+     font-weight="bold"
+     fill="#1e293b"
+     id="text52">Multi-rate SND Pipeline</text>
+  <text
+     x="312.88794"
+     y="339.79895"
+     text-anchor="middle"
+     font-size="9px"
+     font-style="italic"
+     fill="#64748b"
+     id="text54">independently time-scrunched bands — one SND tree per band</text>
+  <!-- Column header labels (aligned to column centres) -->
+  <text
+     x="120.88794"
+     y="357.79895"
+     text-anchor="middle"
+     font-size="9px"
+     font-weight="bold"
+     fill="#6b7280"
+     id="text56">Scrunch</text>
+  <text
+     x="246.88794"
+     y="357.79895"
+     text-anchor="middle"
+     font-size="9px"
+     font-weight="bold"
+     fill="#6b7280"
+     id="text58">SND Tree</text>
+  <text
+     x="386.88794"
+     y="357.79895"
+     text-anchor="middle"
+     font-size="9px"
+     font-weight="bold"
+     fill="#6b7280"
+     id="text60">Boxcar MF</text>
+  <text
+     x="492.88794"
+     y="357.79895"
+     text-anchor="middle"
+     font-size="9px"
+     font-weight="bold"
+     fill="#6b7280"
+     id="text62">CCL</text>
+  <!-- Mode annotation bar below SND Tree header -->
+  <rect
+     x="172.88794"
+     y="361.79895"
+     width="148"
+     height="16"
+     rx="3"
+     fill="#fef3c7"
+     stroke="#f59e0b"
+     stroke-width="0.8"
+     id="rect64" />
+  <text
+     x="246.88794"
+     y="372.79895"
+     text-anchor="middle"
+     font-size="7.5px"
+     font-weight="bold"
+     fill="#92400e"
+     id="text66">mode A / B / C — same for all bands</text>
+  <!-- Fan-out spine (left, x=314) -->
+  <line
+     x1="58.934143"
+     y1="408.74176"
+     x2="58.934143"
+     y2="593.22565"
+     stroke="#374151"
+     stroke-width="1.03704"
+     id="line68"
+     style="stroke-width:0.899063;stroke-miterlimit:4;stroke-dasharray:none" />
+  <!-- Fan-in spine (right, x=814) -->
+  <line
+     x1="566.88794"
+     y1="408.24829"
+     x2="566.88794"
+     y2="592.79895"
+     stroke="#374151"
+     stroke-width="1.03614"
+     id="line70"
+     style="stroke-width:0.9;stroke-miterlimit:4;stroke-dasharray:none" />
+  <line
+     x1="599.57556"
+     y1="165.47726"
+     x2="599.57556"
+     y2="500.79895"
+     stroke="#374151"
+     stroke-width="1.03614"
+     id="line70-6"
+     style="stroke-width:0.908332;stroke-miterlimit:4;stroke-dasharray:none" />
+  <line
+     x1="19.409698"
+     y1="149.3252"
+     x2="19.409698"
+     y2="500.7049"
+     stroke="#374151"
+     stroke-width="1.03614"
+     id="line70-6-7"
+     style="stroke-width:1.24186;stroke-miterlimit:4;stroke-dasharray:none" />
+  <!-- ═══════════════════
+       BAND 1  S = 1
+       ═══════════════════ -->
+  <rect
+     x="68.883118"
+     y="382.79413"
+     width="484.24536"
+     height="51.910839"
+     rx="4.9211926"
+     fill="#eff6ff"
+     stroke="#bfdbfe"
+     stroke-width="1.09036"
+     id="rect72" />
+  <!-- fan-out → scrunch -->
+  <line
+     x1="58.615967"
+     y1="408.79895"
+     x2="82.692413"
+     y2="408.79895"
+     stroke="#374151"
+     stroke-width="1.60116"
+     marker-end="url(#a)"
+     id="line74"
+     style="stroke-width:0.896368;stroke-linejoin:miter;stroke-miterlimit:3.83;stroke-dasharray:none;stroke-dashoffset:0;marker-end:url(#Arrow2Lend)" />
+  <rect
+     x="84.887939"
+     y="388.79895"
+     width="72"
+     height="40"
+     rx="4"
+     fill="#dbeafe"
+     stroke="#3b82f6"
+     stroke-width="1.3"
+     id="rect76" />
+  <text
+     x="120.88794"
+     y="404.79895"
+     text-anchor="middle"
+     font-size="11px"
+     font-weight="bold"
+     fill="#1d4ed8"
+     id="text78">S = 1</text>
+  <text
+     x="120.88794"
+     y="418.79895"
+     text-anchor="middle"
+     font-size="8.5px"
+     fill="#2563eb"
+     id="text80">Δtₜ = Δt</text>
+  <line
+     x1="157.46298"
+     y1="408.85181"
+     x2="171.27554"
+     y2="408.85181"
+     stroke="#374151"
+     stroke-width="1.3"
+     marker-end="url(#a)"
+     id="line82"
+     style="stroke-width:0.893955;stroke-linejoin:miter;stroke-miterlimit:3.83;stroke-dasharray:none;stroke-dashoffset:0;marker-end:url(#Arrow2Lend)" />
+  <rect
+     x="172.88794"
+     y="388.79895"
+     width="148"
+     height="40"
+     rx="4"
+     fill="#dbeafe"
+     stroke="#3b82f6"
+     stroke-width="1.3"
+     id="rect84" />
+  <text
+     x="246.88794"
+     y="404.79895"
+     text-anchor="middle"
+     font-size="10px"
+     font-weight="bold"
+     fill="#1d4ed8"
+     id="text86">SND Tree</text>
+  <text
+     x="246.88794"
+     y="418.79895"
+     text-anchor="middle"
+     font-size="8px"
+     fill="#1e40af"
+     id="text88">C clusters, B-ary levels</text>
+  <line
+     x1="321.47858"
+     y1="408.79895"
+     x2="334.74921"
+     y2="408.79895"
+     stroke="#374151"
+     stroke-width="1.3"
+     marker-end="url(#a)"
+     id="line90"
+     style="stroke-width:0.87624;stroke-linejoin:miter;stroke-miterlimit:3.83;stroke-dasharray:none;stroke-dashoffset:0;marker-end:url(#Arrow2Lend)" />
+  <rect
+     x="336.88794"
+     y="388.79895"
+     width="100"
+     height="40"
+     rx="4"
+     fill="#d1fae5"
+     stroke="#059669"
+     stroke-width="1.3"
+     id="rect92" />
+  <text
+     x="386.88794"
+     y="404.79895"
+     text-anchor="middle"
+     font-size="10px"
+     font-weight="bold"
+     fill="#065f46"
+     id="text94">Boxcar MF</text>
+  <text
+     x="386.88794"
+     y="418.79895"
+     text-anchor="middle"
+     font-size="8px"
+     fill="#047857"
+     id="text96">DM-scaled</text>
+  <line
+     x1="437.56268"
+     y1="408.79895"
+     x2="450.73431"
+     y2="408.79895"
+     stroke="#374151"
+     stroke-width="1.3"
+     marker-end="url(#a)"
+     id="line98"
+     style="stroke-width:0.872968;stroke-linejoin:miter;stroke-miterlimit:3.83;stroke-dasharray:none;stroke-dashoffset:0;marker-end:url(#Arrow2Lend)" />
+  <rect
+     x="452.88794"
+     y="388.79895"
+     width="80"
+     height="40"
+     rx="4"
+     fill="#fce7f3"
+     stroke="#db2777"
+     stroke-width="1.3"
+     id="rect100" />
+  <text
+     x="492.88794"
+     y="404.79895"
+     text-anchor="middle"
+     font-size="10px"
+     font-weight="bold"
+     fill="#9d174d"
+     id="text102">CCL</text>
+  <text
+     x="492.88794"
+     y="418.79895"
+     text-anchor="middle"
+     font-size="8px"
+     fill="#be185d"
+     id="text104">S/N ≥ Θ</text>
+  <!-- CCL → fan-in spine (no arrowhead on spine connections) -->
+  <line
+     x1="533.51801"
+     y1="408.79895"
+     x2="566.88794"
+     y2="408.79895"
+     stroke="#374151"
+     stroke-width="1.08976"
+     id="line106" />
+  <!-- ── Ellipsis ── -->
+  <text
+     x="312.88794"
+     y="459.79895"
+     text-anchor="middle"
+     font-size="22px"
+     fill="#cbd5e1"
+     id="text108">⋮</text>
+  <!-- ═══════════════════
+       BAND k  S = Sₖ
+       ═══════════════════ -->
+  <rect
+     x="68.883118"
+     y="474.63635"
+     width="484.24536"
+     height="51.910839"
+     rx="4.9211926"
+     fill="#f1f5f9"
+     stroke="#cbd5e1"
+     stroke-width="1.09036"
+     id="rect110" />
+  <line
+     x1="19.409698"
+     y1="500.7049"
+     x2="82.875153"
+     y2="500.7049"
+     stroke="#374151"
+     stroke-width="2.01303"
+     marker-end="url(#A)"
+     id="line48"
+     style="stroke-width:0.89275;stroke-linejoin:miter;stroke-miterlimit:3.83;stroke-dasharray:none;stroke-dashoffset:0;marker-end:url(#Arrow2Lend)" />
+  <rect
+     x="84.887939"
+     y="480.79895"
+     width="72"
+     height="40"
+     rx="4"
+     fill="#e2e8f0"
+     stroke="#64748b"
+     stroke-width="1.3"
+     id="rect114" />
+  <text
+     x="120.88794"
+     y="496.79895"
+     text-anchor="middle"
+     font-size="11px"
+     font-weight="bold"
+     fill="#334155"
+     id="text116">S = Sₖ</text>
+  <text
+     x="120.88794"
+     y="510.79895"
+     text-anchor="middle"
+     font-size="8.5px"
+     fill="#475569"
+     id="text118">Δtₜ = Sₖ·Δt</text>
+  <line
+     x1="157.52768"
+     y1="500.79895"
+     x2="170.71402"
+     y2="500.79895"
+     stroke="#374151"
+     stroke-width="1.3"
+     marker-end="url(#a)"
+     id="line120"
+     style="stroke-width:0.873456;stroke-linejoin:miter;stroke-miterlimit:3.83;stroke-dasharray:none;stroke-dashoffset:0;marker-end:url(#Arrow2Lend)" />
+  <rect
+     x="172.88794"
+     y="480.79895"
+     width="148"
+     height="40"
+     rx="4"
+     fill="#e2e8f0"
+     stroke="#64748b"
+     stroke-width="1.3"
+     id="rect122"
+     style="stroke-width:1.28835;stroke-miterlimit:3.9;stroke-dasharray:none" />
+  <text
+     x="246.88794"
+     y="496.79895"
+     text-anchor="middle"
+     font-size="10px"
+     font-weight="bold"
+     fill="#334155"
+     id="text124">SND Tree</text>
+  <text
+     x="246.88794"
+     y="510.79895"
+     text-anchor="middle"
+     font-size="8px"
+     fill="#475569"
+     id="text126">C clusters, B-ary levels</text>
+  <line
+     x1="321.55933"
+     y1="500.79895"
+     x2="334.79022"
+     y2="500.79895"
+     stroke="#374151"
+     stroke-width="1.3"
+     marker-end="url(#a)"
+     id="line128"
+     style="stroke-width:0.87493;stroke-linejoin:miter;stroke-miterlimit:3.83;stroke-dasharray:none;stroke-dashoffset:0;marker-end:url(#Arrow2Lend)" />
+  <rect
+     x="336.88794"
+     y="480.79895"
+     width="100"
+     height="40"
+     rx="4"
+     fill="#d1fae5"
+     stroke="#059669"
+     stroke-width="1.3"
+     id="rect130" />
+  <text
+     x="386.88794"
+     y="496.79895"
+     text-anchor="middle"
+     font-size="10px"
+     font-weight="bold"
+     fill="#065f46"
+     id="text132">Boxcar MF</text>
+  <text
+     x="386.88794"
+     y="510.79895"
+     text-anchor="middle"
+     font-size="8px"
+     fill="#047857"
+     id="text134">DM-scaled</text>
+  <line
+     x1="437.4939"
+     y1="500.79895"
+     x2="450.71631"
+     y2="500.79895"
+     stroke="#374151"
+     stroke-width="1.3"
+     marker-end="url(#a)"
+     id="line136"
+     style="stroke-width:0.87465;stroke-linejoin:miter;stroke-miterlimit:3.83;stroke-dasharray:none;stroke-dashoffset:0;marker-end:url(#Arrow2Lend)" />
+  <rect
+     x="452.88794"
+     y="480.79895"
+     width="80"
+     height="40"
+     rx="4"
+     fill="#fce7f3"
+     stroke="#db2777"
+     stroke-width="1.3"
+     id="rect138" />
+  <text
+     x="492.88794"
+     y="496.79895"
+     text-anchor="middle"
+     font-size="10px"
+     font-weight="bold"
+     fill="#9d174d"
+     id="text140">CCL</text>
+  <text
+     x="492.88794"
+     y="510.79895"
+     text-anchor="middle"
+     font-size="8px"
+     fill="#be185d"
+     id="text142">S/N ≥ Θ</text>
+  <line
+     x1="533.52844"
+     y1="500.79895"
+     x2="600.03479"
+     y2="500.79895"
+     stroke="#374151"
+     stroke-width="1.54585"
+     id="line144"
+     style="stroke-width:0.895697;stroke-miterlimit:4;stroke-dasharray:none" />
+  <line
+     x1="18.790375"
+     y1="149.86792"
+     x2="52.455811"
+     y2="149.86792"
+     stroke="#374151"
+     stroke-width="1.09457"
+     id="line144-5" />
+  <!-- ── Ellipsis ── -->
+  <text
+     x="312.88794"
+     y="551.79895"
+     text-anchor="middle"
+     font-size="22px"
+     fill="#cbd5e1"
+     id="text146">⋮</text>
+  <!-- ═══════════════════
+       BAND N  S = Sₙ
+       ═══════════════════ -->
+  <rect
+     x="68.883118"
+     y="566.47864"
+     width="484.24536"
+     height="51.910839"
+     rx="4.9211926"
+     fill="#fff7ed"
+     stroke="#fed7aa"
+     stroke-width="1.09036"
+     id="rect148" />
+  <line
+     x1="58.520203"
+     y1="592.79895"
+     x2="82.751343"
+     y2="592.79895"
+     stroke="#374151"
+     stroke-width="1.61799"
+     marker-end="url(#a)"
+     id="line150"
+     style="stroke-width:0.889888;stroke-linejoin:miter;stroke-miterlimit:3.83;stroke-dasharray:none;stroke-dashoffset:0;marker-end:url(#Arrow2Lend)" />
+  <rect
+     x="84.887939"
+     y="572.79895"
+     width="72"
+     height="40"
+     rx="4"
+     fill="#ffedd5"
+     stroke="#ea580c"
+     stroke-width="1.3"
+     id="rect152" />
+  <text
+     x="120.88794"
+     y="588.79895"
+     text-anchor="middle"
+     font-size="11px"
+     font-weight="bold"
+     fill="#9a3412"
+     id="text154">S = Sₙ</text>
+  <text
+     x="120.88794"
+     y="602.79895"
+     text-anchor="middle"
+     font-size="8.5px"
+     fill="#c2410c"
+     id="text156">Δtₜ = Sₙ·Δt</text>
+  <line
+     x1="157.47156"
+     y1="592.79895"
+     x2="170.69547"
+     y2="592.79895"
+     stroke="#374151"
+     stroke-width="1.3"
+     marker-end="url(#a)"
+     id="line158"
+     style="stroke-width:0.874699;stroke-linejoin:miter;stroke-miterlimit:3.83;stroke-dasharray:none;stroke-dashoffset:0;marker-end:url(#Arrow2Lend)" />
+  <rect
+     x="172.88794"
+     y="572.79895"
+     width="148"
+     height="40"
+     rx="4"
+     fill="#ffedd5"
+     stroke="#ea580c"
+     stroke-width="1.3"
+     id="rect160" />
+  <text
+     x="246.88794"
+     y="588.79895"
+     text-anchor="middle"
+     font-size="10px"
+     font-weight="bold"
+     fill="#9a3412"
+     id="text162">SND Tree</text>
+  <text
+     x="246.88794"
+     y="602.79895"
+     text-anchor="middle"
+     font-size="8px"
+     fill="#c2410c"
+     id="text164">C clusters, B-ary levels</text>
+  <line
+     x1="321.53845"
+     y1="592.79895"
+     x2="334.758"
+     y2="592.79895"
+     stroke="#374151"
+     stroke-width="1.3"
+     marker-end="url(#a)"
+     id="line166"
+     style="stroke-width:0.874554;stroke-linejoin:miter;stroke-miterlimit:3.83;stroke-dasharray:none;stroke-dashoffset:0;marker-end:url(#Arrow2Lend)" />
+  <rect
+     x="336.88794"
+     y="572.79895"
+     width="100"
+     height="40"
+     rx="4"
+     fill="#d1fae5"
+     stroke="#059669"
+     stroke-width="1.3"
+     id="rect168" />
+  <text
+     x="386.88794"
+     y="588.79895"
+     text-anchor="middle"
+     font-size="10px"
+     font-weight="bold"
+     fill="#065f46"
+     id="text170">Boxcar MF</text>
+  <text
+     x="386.88794"
+     y="602.79895"
+     text-anchor="middle"
+     font-size="8px"
+     fill="#047857"
+     id="text172">DM-scaled</text>
+  <line
+     x1="437.54797"
+     y1="592.79895"
+     x2="450.74036"
+     y2="592.79895"
+     stroke="#374151"
+     stroke-width="1.3"
+     marker-end="url(#a)"
+     id="line174"
+     style="stroke-width:0.873654;stroke-linejoin:miter;stroke-miterlimit:3.83;stroke-dasharray:none;stroke-dashoffset:0;marker-end:url(#Arrow2Lend)" />
+  <rect
+     x="452.88794"
+     y="572.79895"
+     width="80"
+     height="40"
+     rx="4"
+     fill="#fce7f3"
+     stroke="#db2777"
+     stroke-width="1.3"
+     id="rect176" />
+  <text
+     x="492.88794"
+     y="588.79895"
+     text-anchor="middle"
+     font-size="10px"
+     font-weight="bold"
+     fill="#9d174d"
+     id="text178">CCL</text>
+  <text
+     x="492.88794"
+     y="602.79895"
+     text-anchor="middle"
+     font-size="8px"
+     fill="#be185d"
+     id="text180">S/N ≥ Θ</text>
+  <line
+     x1="532.88794"
+     y1="592.79895"
+     x2="567.41516"
+     y2="592.79895"
+     stroke="#374151"
+     stroke-width="1.1085"
+     id="line182"
+     style="stroke-width:0.9;stroke-miterlimit:4;stroke-dasharray:none" />
+  <!-- ═══════════════════════════════════════
+       Fan-in spine → Candidate Merge  (main flow arrow)
+       ═══════════════════════════════════════ -->
+  <line
+     x1="600.01733"
+     y1="165.88062"
+     x2="577.50995"
+     y2="165.88062"
+     stroke="#374151"
+     stroke-width="1.7"
+     marker-end="url(#A)"
+     id="line184"
+     style="stroke-width:0.896895;stroke-linejoin:miter;stroke-miterlimit:3.83;stroke-dasharray:none;stroke-dashoffset:0;marker-end:url(#Arrow2Lend)" />
+  <!-- ══════════════════════════════════════════════════════════
+       CANDIDATE MERGE  (x=875, y=214, 98×72, centre x=924, y=250)
+       ══════════════════════════════════════════════════════════ -->
+  <g
+     id="g1681"
+     transform="translate(-179.61628,248.9003)">
+    <rect
+       x="657.74469"
+       y="-119.11237"
+       width="98"
+       height="72"
+       rx="7"
+       fill="#f0fdf4"
+       stroke="#16a34a"
+       stroke-width="1.7"
+       id="rect186" />
+    <text
+       x="706.74469"
+       y="-94.112373"
+       text-anchor="middle"
+       font-size="11px"
+       font-weight="bold"
+       fill="#14532d"
+       id="text188">Candidate</text>
+    <text
+       x="706.74469"
+       y="-79.112373"
+       text-anchor="middle"
+       font-size="11px"
+       font-weight="bold"
+       fill="#14532d"
+       id="text190">Merge</text>
+    <text
+       x="706.74469"
+       y="-64.112389"
+       text-anchor="middle"
+       font-size="8.5px"
+       fill="#166534"
+       id="text192">|ΔDM|, |Δt| cluster</text>
+  </g>
+  <!-- merge → candidate list -->
+  <line
+     x1="477.95624"
+     y1="166.74969"
+     x2="453.9527"
+     y2="166.74969"
+     stroke="#374151"
+     stroke-width="1.7"
+     marker-end="url(#A)"
+     id="line194"
+     style="stroke-width:0.9;stroke-linejoin:miter;stroke-miterlimit:3.83;stroke-dasharray:none;stroke-dashoffset:0;marker-end:url(#Arrow2Lend)" />
+  <!-- ══════════════════════════════════════════════════════════
+       CANDIDATE LIST  (x=991, y=190, 58×120, centre x=1020, y=250)
+       ══════════════════════════════════════════════════════════ -->
+  <!-- folded corner -->
+  <g
+     id="g1689"
+     transform="translate(-390.42167,244.91612)">
+    <rect
+       x="782.89313"
+       y="-142.63995"
+       width="58"
+       height="120"
+       rx="5"
+       fill="#f0f9ff"
+       stroke="#0284c7"
+       stroke-width="1.7"
+       id="rect196" />
+    <polygon
+       points="1049,204 1035,204 1035,190 "
+       fill="#bae6fd"
+       stroke="#0284c7"
+       stroke-width="0.9"
+       id="polygon198"
+       transform="translate(-208.10684,-332.63995)" />
+    <text
+       x="811.89313"
+       y="-92.639946"
+       text-anchor="middle"
+       font-size="10px"
+       font-weight="bold"
+       fill="#075985"
+       id="text200">Cand.</text>
+    <text
+       x="811.89313"
+       y="-77.639946"
+       text-anchor="middle"
+       font-size="10px"
+       font-weight="bold"
+       fill="#075985"
+       id="text202">List</text>
+    <text
+       x="811.89313"
+       y="-59.639946"
+       text-anchor="middle"
+       font-size="8px"
+       fill="#0369a1"
+       id="text204">.cand</text>
+    <text
+       x="811.89313"
+       y="-46.639946"
+       text-anchor="middle"
+       font-size="8px"
+       fill="#0369a1"
+       id="text206">format</text>
+  </g>
+  <!-- ══════════════════════════════════════════════════════════
+       LEGEND  (inside multi-rate box, y ≈ 408–450)
+       ══════════════════════════════════════════════════════════ -->
+  <line
+     x1="44.887939"
+     y1="656.79895"
+     x2="580.88794"
+     y2="656.79895"
+     stroke="#e2e8f0"
+     stroke-width="0.8"
+     id="line208" />
+  <text
+     x="46.887939"
+     y="670.79895"
+     font-size="9px"
+     font-weight="bold"
+     fill="#475569"
+     id="text210">SND history-buffer bit-width (tree activation mode — same for all bands):</text>
+  <!-- Mode A -->
+  <rect
+     x="46.887939"
+     y="678.79895"
+     width="11"
+     height="11"
+     rx="2"
+     fill="#dbeafe"
+     stroke="#3b82f6"
+     stroke-width="1"
+     id="rect212" />
+  <text
+     x="61.887939"
+     y="688.79895"
+     font-size="9px"
+     fill="#334155"
+     id="text214">Mode A (binary) — 1 bit / entry</text>
+  <!-- Mode B -->
+  <rect
+     x="246.88794"
+     y="678.79895"
+     width="11"
+     height="11"
+     rx="2"
+     fill="#e2e8f0"
+     stroke="#64748b"
+     stroke-width="1"
+     id="rect216" />
+  <text
+     x="261.88794"
+     y="688.79895"
+     font-size="9px"
+     fill="#334155"
+     id="text218">Mode B (graded) — 8 bits / entry</text>
+  <!-- Mode C -->
+  <rect
+     x="446.88794"
+     y="678.79895"
+     width="11"
+     height="11"
+     rx="2"
+     fill="#ffedd5"
+     stroke="#ea580c"
+     stroke-width="1"
+     id="rect220" />
+  <text
+     x="461.88794"
+     y="688.79895"
+     font-size="9px"
+     fill="#334155"
+     id="text222">Mode C (float) — 32 bits / entry</text>
+  <text
+     x="46.887939"
+     y="705.79895"
+     font-size="8px"
+     fill="#94a3b8"
+     font-style="italic"
+     id="text224">Band colour indicates scrunch factor S (low DM → high DM). Mode is a pipeline-wide setting, not per-band.</text>
+</svg>

@@ -67,6 +67,7 @@ class StreamingPipelineConfig:
     snd_plan: SNDPlan | None = field(default=None)
     noise_sigma: float | None = None  # if None, measured per-chunk
     binary_noise_floor: float = 0.15  # sigma floor for sparse binary dm_planes
+    min_pulse_width_samples: int = 0  # drop candidates narrower than this (0 = off)
 
     def __post_init__(self):
         if self.snd_plan is None:
@@ -96,7 +97,8 @@ def _detect_candidates_in_plane_ccl(
         instrument: Instrument,
         chunk_sample_offset: int,
         valid_sample_range: tuple,
-        minimum_members: int = 100
+        minimum_members: int = 100,
+        min_pulse_width_samples: int = 0,
 ) -> list:
     """Find candidates using Connected Component Labeling (CCL)."""
 
@@ -150,6 +152,8 @@ def _detect_candidates_in_plane_ccl(
         sample_number = chunk_sample_offset + t
 
         W = int(best_width_plane[k, t])
+        if min_pulse_width_samples > 0 and W < min_pulse_width_samples:
+            continue
         boxcar_log2 = int(round(np.log2(max(1, W))))
 
         candidates.append(Candidate(
@@ -171,8 +175,8 @@ def process_filterbank_stream(
     sigproc_reader,
     config: StreamingPipelineConfig,
     progress: bool = True,
-    zero_dm: bool = True,
     channel_flag_sigma: float = 5.0,
+    channel_flag_window: int = 8192,
     zero_dm_threshold_sigma: float | None = None,
     power_tracker=None,
 ) -> list:
@@ -216,8 +220,9 @@ def process_filterbank_stream(
             break
 
         # Pre-dedispersion RFI mitigation (CPU, before encoding)
-        spec, _ = preprocess_filterbank(spec, zero_dm=zero_dm,
+        spec, _ = preprocess_filterbank(spec,
                                         channel_flag_sigma=channel_flag_sigma,
+                                        window_size=channel_flag_window,
                                         zero_dm_threshold_sigma=zero_dm_threshold_sigma)
 
         # Encode -> spike raster
@@ -272,6 +277,7 @@ def process_filterbank_stream(
         cands = _detect_candidates_in_plane_ccl(
             mf, best_w, config.dm_grid, config.detection_threshold,
             config.instrument, sample_start, (valid_lo, valid_hi),
+            min_pulse_width_samples=config.min_pulse_width_samples,
         )
         all_candidates.extend(cands)
 

@@ -49,7 +49,6 @@ from .rfi import (
     flag_channels,
     flag_channels_windowed,
     flag_high_occupancy_channels,
-    zero_dm_filter,
     thresholded_zero_dm_filter,
 )
 from .streaming import (

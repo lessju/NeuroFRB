@@ -156,19 +156,30 @@ def main():
                              "smearing at each DM. Eliminates implausibly narrow detections "
                              "at high DM (e.g. width=1 at DM=2000 is unphysical). "
                              "0 = disabled (default). Recommended for binary mode: 0.5–1.0.")
+    parser.add_argument("--max-smearing-factor", type=float, default=0.0,
+                        metavar="F",
+                        help="Upper cap on boxcar width as a fraction of total band sweep at "
+                             "each DM. Suppresses wide-boxcar RFI artifacts. Only effective "
+                             "when smaller than --boxcar-smearing. 0 = disabled (default).")
+    parser.add_argument("--min-pulse-width", type=int, default=0,
+                        metavar="N",
+                        help="Drop candidates whose best-fit boxcar width is below N samples "
+                             "(in native time resolution). Eliminates single-sample broadband "
+                             "spikes at low DM. 0 = disabled (default). Recommended: 2.")
     # RFI mitigation
-    parser.add_argument("--zero-dm", action="store_true",
-                        help="Enable full zero-DM subtraction (unconditionally removes "
-                             "mean-across-channels at every sample; attenuates wide low-DM FRBs)")
     parser.add_argument("--zero-dm-threshold", type=float, default=None,
                         metavar="SIGMA",
                         help="Enable thresholded zero-DM subtraction at SIGMA scaled-MAD "
                              "units above the baseline. Only anomalously bright broadband "
                              "samples are cleaned; quiescent background and wide dispersed "
-                             "FRBs are left untouched. Recommended: 3.0. "
-                             "Mutually exclusive with --zero-dm.")
+                             "FRBs are left untouched. Recommended: 5.0.")
     parser.add_argument("--channel-flag-sigma", type=float, default=5.0,
                         help="Channel flagging MAD threshold (0 to disable, default 5.0)")
+    parser.add_argument("--channel-flag-window", type=int, default=8192,
+                        metavar="N",
+                        help="Sub-window size in samples for windowed channel flagging "
+                             "(default 8192 ≈ 1.1 s at NC). Smaller values catch shorter "
+                             "RFI bursts.")
     parser.add_argument("--veto-window-ms", type=float, default=100.0,
                         help="Temporal coincidence veto window in ms (default 100.0)")
     parser.add_argument("--veto-min-dm-span", type=int, default=500,
@@ -241,18 +252,19 @@ def main():
             binary_noise_floor=args.binary_noise_floor,
             max_spike_occupancy=args.max_spike_occupancy,
             min_boxcar_smearing_factor=args.min_smearing_factor,
+            max_boxcar_smearing_factor=args.max_smearing_factor,
+            min_pulse_width_samples=args.min_pulse_width,
         )
         orchestrator.resource_summary(verbose=True)
         print(f"  Built in {time.time()-t0:.1f}s")
 
         t0 = time.time()
-        zero_dm_active = args.zero_dm or (args.zero_dm_threshold is not None)
         candidates = process_filterbank_stream_multirate(
             reader, orchestrator,
             chunk_samples=args.chunk_samples if args.chunk_samples else None,
             progress=args.verbose,
-            zero_dm=zero_dm_active,
             channel_flag_sigma=args.channel_flag_sigma,
+            channel_flag_window=args.channel_flag_window,
             veto_window_ms=args.veto_window_ms,
             veto_min_dm_span_pc=args.veto_min_dm_span,
             zero_dm_threshold_sigma=args.zero_dm_threshold,
@@ -283,11 +295,10 @@ def main():
               f"(built in {time.time()-t0:.1f}s)")
 
         t0 = time.time()
-        zero_dm_active = args.zero_dm or (args.zero_dm_threshold is not None)
         candidates = process_filterbank_stream(
             reader, config, progress=args.verbose,
-            zero_dm=zero_dm_active,
             channel_flag_sigma=args.channel_flag_sigma,
+            channel_flag_window=args.channel_flag_window,
             zero_dm_threshold_sigma=args.zero_dm_threshold,
             power_tracker=power_tracker,
         )

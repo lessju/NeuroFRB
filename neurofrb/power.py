@@ -10,12 +10,17 @@ Dynamic (synaptic) power:
 Static and memory power (fire-rate-independent):
     P_leak [W]  = N × f_S × E_leak_pJ  × 1e-12   (transistor leakage)
     P_sram [W]  = N × f_S × E_sram_pJ  × 1e-12   (neuron-state SRAM r/w)
-    P_dram [W]  = W_buf × f_S × E_dram_pJ × 1e-12 (history ring-buffer DRAM)
+    P_hist [W]  = W_acc × f_S × E_mem_pJ × 1e-12  (history ring-buffer r/w)
 
 where:
     N        = number of neurons in the stage
     f_S      = 1000 / dt_ms_scrunched   [Hz]
-    W_buf    = history buffer size in 16-bit words (accessed every timestep)
+    W_acc    = aggregate ring-buffer accesses per timestep in 16-bit word equivalents
+             = (N_syn + N_neu + N_enc) × max(1, B_hist/8) / 2
+               N_syn = SND synapses  (one ring-buffer READ  per synapse per timestep)
+               N_neu = SND neurons   (one ring-buffer WRITE per neuron  per timestep)
+               N_enc = encoder channels (one WRITE per channel per timestep)
+               B_hist ∈ {1, 8, 32}  bits per ring-buffer value
     E_*_pJ   = energy constant from PowerModel
 
 Typical values:
@@ -231,18 +236,38 @@ class PowerTracker:
             spike_count, neuron_timesteps
         )
 
-    def record_dram_buffer(self, name: str, buffer_bytes: int, dt_ms: float) -> None:
+    def record_dram_buffer(
+        self,
+        name: str,
+        buffer_bytes: int,
+        dt_ms: float,
+        n_synapses: int = 0,
+        n_neurons: int = 0,
+        n_channels: int = 0,
+        output_bits: int = 16,
+    ) -> None:
         """Register a history ring-buffer entry (call once per band, idempotent).
 
-        The buffer is accessed at rate 1000/dt_ms Hz regardless of firing activity.
+        Parameters
+        ----------
+        name : identifier string (used for deduplication and display)
+        buffer_bytes : total ring-buffer size in bytes (used for SRAM/DRAM threshold)
+        dt_ms : scrunched sample interval in ms; rate_hz = 1000 / dt_ms
+        n_synapses : SND synapses in this band (ring-buffer reads per timestep)
+        n_neurons : SND neurons in this band (ring-buffer writes per timestep)
+        n_channels : encoder channels (ring-buffer writes per timestep)
+        output_bits : bits per ring-buffer value (1=binary, 8=graded, 32=float)
+
         Whether SRAM or DRAM pricing applies is resolved in full_report() by checking
-        total_bytes against PowerModel.on_chip_sram_bytes.
+        sum(buffer_bytes) against PowerModel.on_chip_sram_bytes.
         """
-        for existing_name, _, _ in self._dram_buffers:
+        for existing_name, *_ in self._dram_buffers:
             if existing_name == name:
                 return
         rate_hz = 1000.0 / max(dt_ms, 1e-9)
-        self._dram_buffers.append((name, buffer_bytes, rate_hz))
+        self._dram_buffers.append(
+            (name, buffer_bytes, rate_hz, n_synapses, n_neurons, n_channels, output_bits)
+        )
 
     # ------------------------------------------------------------------
     # Reporting
@@ -325,27 +350,51 @@ class PowerTracker:
         ]
 
         total_dram = 0.0
+        total_bw_bytes_per_s = 0.0
         if self._dram_buffers:
-            total_buf_bytes = sum(buf_bytes for _, buf_bytes, _ in self._dram_buffers)
+            total_buf_bytes = sum(buf_bytes for _, buf_bytes, *_ in self._dram_buffers)
             fits_sram = total_buf_bytes <= model.on_chip_sram_bytes
             hist_pj_per_word = (model.history_sram_pj_per_word if fits_sram
                                 else model.history_dram_pj_per_word)
             mem_type = "SRAM" if fits_sram else "DRAM"
             lines.append(
                 f"\n  History ring-buffer ({mem_type})  "
-                f"(@ {hist_pj_per_word:.2f} pJ / 16-bit word, accessed every timestep;  "
+                f"(@ {hist_pj_per_word:.2f} pJ / 16-bit word;  "
                 f"total {total_buf_bytes / (1<<20):.2f} MB  "
                 f"{'≤' if fits_sram else '>'} {model.on_chip_sram_bytes // (1<<20)} MB on-chip)"
             )
-            for bname, buf_bytes, rate_hz in self._dram_buffers:
-                words = buf_bytes // 2
-                hist_mw = words * rate_hz * hist_pj_per_word * 1e-9
+            for entry in self._dram_buffers:
+                bname, buf_bytes, rate_hz = entry[0], entry[1], entry[2]
+                n_syn   = entry[3] if len(entry) > 3 else 0
+                n_neu   = entry[4] if len(entry) > 4 else 0
+                n_chan  = entry[5] if len(entry) > 5 else 0
+                out_bits = entry[6] if len(entry) > 6 else 16
+                accesses = n_syn + n_neu + n_chan
+                if accesses > 0:
+                    # Correct access-count model: each synapse = 1 read, each neuron/channel = 1 write
+                    access_bytes = max(1, out_bits // 8)
+                    words_per_ts = accesses * access_bytes / 2.0   # 16-bit word equivalents
+                    bw_bytes_s   = accesses * access_bytes * rate_hz
+                    acc_desc     = f"{accesses:,d} acc × {access_bytes}B × {rate_hz:.1f} Hz"
+                else:
+                    # Fallback for callers that don't pass access counts (backward compat)
+                    words_per_ts = buf_bytes // 2
+                    bw_bytes_s   = buf_bytes * rate_hz
+                    acc_desc     = f"{buf_bytes//2:,d} words × {rate_hz:.1f} Hz  [legacy]"
+                hist_mw = words_per_ts * rate_hz * hist_pj_per_word * 1e-9
                 total_dram += hist_mw
+                total_bw_bytes_per_s += bw_bytes_s
                 lines.append(
-                    f"    {bname:<{W-2}} {words:>12,d} words × {rate_hz:>8.1f} Hz  "
-                    f"→ {hist_mw:>9.3f} mW"
+                    f"    {bname:<{W-2}} {acc_desc}  → {hist_mw:>9.3f} mW"
                 )
             lines.append(f"    {mem_type + ' subtotal':<{W+14}} {total_dram:>9.3f} mW")
+            if not fits_sram:
+                bw_gbs = total_bw_bytes_per_s / 1e9
+                bw_cap = 25.6  # SpiNNaker 2 LPDDR4 (4×16-bit @ 3200 MT/s)
+                bw_flag = "✅ feasible" if bw_gbs <= bw_cap else f"⚠ EXCEEDS {bw_cap:.1f} GB/s limit"
+                lines.append(
+                    f"    Aggregate BW: {bw_gbs:.1f} GB/s  (SpiNNaker 2 limit {bw_cap:.1f} GB/s)  {bw_flag}"
+                )
 
         lines += [
             "",

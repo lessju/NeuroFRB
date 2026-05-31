@@ -55,8 +55,8 @@ We present a complete neuromorphic FRB detection pipeline, comprising spike enco
 SND is a hierarchical tree dedispersion algorithm that accepts arbitrary trial-DM grids and configurable branching factors, and preserves spike integrity at every internal level.
 We identify and correct a sensitivity loss in the standard FDMT algorithm when applied to spike inputs that, to the best of our knowledge, has not previously been reported.
 A multi-rate extension partitions the DM search range into independently time-scrunched bands, controlling history-buffer memory across the full DM range.
-Three tree activation modes (binary, graded-integer, and floating-point accumulation) span a continuous power-versus-sensitivity trade-off; the binary mode achieves ${\approx}2620\times$ power savings relative to float at a \textbf{[\%]} reduction in detection completeness for FRBs with intrinsic widths above \textbf{[Z\,ms]}.
-Mapped to SpiNNaker~2 hardware, the full pipeline requires 144\,000 neurons, approximately 1.0 million synapses, and 4.6\,MB of history-buffer memory for the Northern Cross configuration in binary mode (fits entirely within a single SpiNNaker~2 chip's on-chip SRAM), with an estimated continuous power draw approximately $6700\times$ lower than the equivalent Heimdall/RTX~6000~Ada GPU pipeline.
+Three tree activation modes (binary, graded-integer, and floating-point accumulation) span a continuous power-versus-sensitivity trade-off; the binary mode achieves ${\approx}139\times$ power savings relative to float at a \textbf{[\%]} reduction in detection completeness for FRBs with intrinsic widths above \textbf{[Z\,ms]}.
+Mapped to SpiNNaker~2 hardware, the full pipeline requires 144\,000 neurons, approximately 1.0 million synapses, and 4.6\,MB of history-buffer memory for the Northern Cross configuration in binary mode (fits entirely within a single SpiNNaker~2 chip's on-chip SRAM), with an estimated continuous power draw approximately $10{,}800\times$ lower than the equivalent Heimdall/RTX~6000~Ada GPU pipeline.
 In float mode, detection completeness matches Heimdall to within 0.01 percentage points across the injected-S/N range covered by our validation set.
 }%
 
@@ -73,7 +73,7 @@ Fast radio bursts (FRBs) are millisecond-duration radio transients of cosmologic
 
 The instrumentation landscape for FRB science is in a period of rapid expansion. Wide-field transit arrays such as CHIME~\cite{chimefrb2018system}, CHORD~\cite{vanderlinde2019chord}, and BURSTT~\cite{lin2022burstt} couple very large fields of view to dense beamforming. Long-baseline arrays such as DSA-2000~\cite{hallinan2019dsa} and the Square Kilometre Array~\cite{braun2015ska} propose continuous all-sky FRB monitoring as a design driver. Existing facilities are upgrading to keep pace: the MeerTRAP backend on MeerKAT~\cite{stappers2017meertrap}, the CRACO upgrade on ASKAP~\cite{wangcraco}, and the digital backend upgrade of the Northern Cross telescope at Medicina~\cite{naldi2017,naldi2025}, all substantially expand the dedispersion search volume, typically by factors of several to an order of magnitude in combined beam count, DM trials, and time resolution relative to their direct predecessors. In all of these systems the dedispersion stage is the dominant cost driver of the real-time backend, scaling as $\mathcal{O}(N_b N_f N_{\mathrm{DM}} / \Delta t)$ for $N_b$ beams, $N_f$ frequency channels, $N_{\mathrm{DM}}$ trial DMs, and time resolution $\Delta t$. Operational FRB pipelines in the current generation require several kilowatts of GPU resources per beam-cluster, with total power budgets reaching the megawatt scale on the largest systems. Power consumption is increasingly emerging as a primary systems constraint in FRB backend design~\cite{pritchard2025rfi}.
 
-The FRB-search workload has two properties that make it well-suited to a different class of processor. The events being searched for are rare: a single dispersed pulse occupies a small fraction of the processed data volume, and an FRB-search pipeline operates predominantly on noise. A threshold encoder applied to this predominantly-noise input stream produces a sparse spike raster, with typical fire-rate fractions of $10^{-1}$--$10^{-2}$ per channel-sample at detection-calibrated thresholds\new{; for Gaussian-normalised inputs a delta encoder at threshold $\theta \in [1.5\sigma, 2.5\sigma]$ gives fire rates $6.7\times10^{-2}$ to $6.2\times10^{-3}$, consistent with this range}. Neuromorphic processors are event-driven, integer-arithmetic chips; Intel Loihi~2~\cite{davies2018loihi,davies2021loihi} and SpiNNaker~2~\cite{mayr2019spinnaker,hoppner2024spinnaker} are the leading examples deployed in scientific computing. These processors are designed for exactly this operating regime: compute units are inactive in the absence of input spikes, so aggregate energy consumption scales with spike activity rather than with the size of the search problem. Hala Point~\cite{intel_halapoint_2024}, Intel's largest Loihi~2 deployment, supports more than one billion neurons in a 2.6\,kW power envelope, while commercial SpiNNcloud SpiNNaker~2 boards aggregate approximately 7.3 million neurons per 48-chip board. Both architectures support graded-payload spikes, in which a small integer value accompanies the routing event, permitting intermediate computations to propagate partial sums without sacrificing event-driven execution. On SpiNNaker~2, the 32-bit payload is processed by the embedded ARM Cortex-M4F, which has a hardware floating-point unit and can therefore interpret the payload as IEEE~754 float32; on Loihi~2 the neural compute cores are integer-only and the payload is strictly integer, so float-mode propagation is not directly supported; the practical equivalent is a graded mode with a large integer cap ($2^{31}$ for signed 32-bit payloads), which covers the dynamic range needed for SND accumulation.
+The FRB-search workload has two properties that make it well-suited to a different class of processor. The events being searched for are rare: a single dispersed pulse occupies a small fraction of the processed data volume, and an FRB-search pipeline operates predominantly on noise. A threshold encoder applied to this predominantly-noise input stream produces a sparse spike raster, with typical fire-rate fractions of $10^{-1}$--$10^{-2}$ per channel-sample at detection-calibrated thresholds\new{; for Gaussian-normalised inputs a delta encoder at threshold $\theta \in [1.5\sigma, 2.5\sigma]$ gives fire rates $6.7\times10^{-2}$ to $6.2\times10^{-3}$, consistent with this range}. Neuromorphic processors are event-driven, integer-arithmetic chips; Intel Loihi~2~\cite{davies2018loihi,davies2021loihi} and SpiNNaker~2~\cite{hoppner2024spinnaker,gonzalez2024spinnaker2} are the leading examples deployed in scientific computing. These processors are designed for exactly this operating regime: compute units are inactive in the absence of input spikes, so aggregate energy consumption scales with spike activity rather than with the size of the search problem. Hala Point~\cite{intel_halapoint_2024}, Intel's largest Loihi~2 deployment, supports more than one billion neurons in a 2.6\,kW power envelope, while commercial SpiNNcloud SpiNNaker~2 boards aggregate approximately 7.3 million neurons per 48-chip board. Both architectures support graded-payload spikes, in which a small integer value accompanies the routing event, permitting intermediate computations to propagate partial sums without sacrificing event-driven execution. On SpiNNaker~2, the 32-bit payload is processed by the embedded ARM Cortex-M4F, which has a hardware floating-point unit and can therefore interpret the payload as IEEE~754 float32; on Loihi~2 the neural compute cores are integer-only and the payload is strictly integer, so float-mode propagation is not directly supported; the practical equivalent is a graded mode with a large integer cap ($2^{31}$ for signed 32-bit payloads), which covers the dynamic range needed for SND accumulation.
 
 Applications of neuromorphic computing in radio astronomy constitute a recent but rapidly growing field. Pritchard et al.~\cite{pritchard2025rfi} have demonstrated SNN-based radio-frequency interference (RFI) detection in radio astronomy data with sensitivity competitive with established methods at substantially lower power. Their feasibility survey extends the analysis to FRB detection and 21-cm cosmology on multiple instruments, including the SKA, MWA~\cite{Tingay2013MWA}, ngVLA~\cite{Selina2018ngVLA}, and ASKAP~\cite{Hotan2021ASKAP}, projecting power-consumption ratios of one to two orders of magnitude lower in favour of neuromorphic processing. They identify the dedispersion stage as a particularly favourable target for neuromorphic implementation. Within the broader neuromorphic-algorithms literature, several deterministic signal-processing operations have been implemented on spiking substrates, including fast Fourier transforms~\cite{lopex2022} and graph algorithms~\cite{aimone2019}. These implementations demonstrate that classical algorithms can be mapped onto event-driven hardware, but also identify cases where classical formulations embed assumptions that do not transfer to event-driven execution.
 
@@ -87,7 +87,7 @@ In this paper we present a complete neuromorphic FRB detection pipeline. Our con
   \item We characterise three tree activation modes (binary, 1-bit; graded-integer, 8-bit, cap=255; and floating-point accumulation) and derive the cascade noise statistics and width-dependent sensitivity floor that govern their operating regimes and the viable parameter space for each mode.
   \item We present the complete pipeline architecture, integrating spike encoding, SND dedispersion, matched filtering, and candidate detection, and characterise the hardware constraints imposed by the native time resolution of the Northern Cross ($\Delta t = 0.138$\,ms) relative to current neuromorphic chip timesteps.
   \item Using the Northern Cross telescope as a representative case, we map the complete pipeline onto SpiNNaker~2 and Loihi~2, reporting neuron, synapse, and memory requirements together with an estimated power consumption for SpiNNaker~2 (the dominant term, history-buffer memory access, is platform-independent and applies equally to Loihi~2).
-  \item We validate the pipeline on synthetic Northern Cross filterbanks containing real instrument noise, demonstrating detection completeness comparable to the Heimdall~\cite{barsdell2012} operational reference pipeline across the injected-S/N range covered by our validation set.
+  \item We validate the pipeline on synthetic Northern Cross filterbanks containing real instrument noise, demonstrating detection completeness \sout{comparable to the Heimdall~\cite{barsdell2012} operational reference pipeline across the injected-S/N range covered by our validation set}\new{matching Heimdall~\cite{barsdell2012} to within 0.01 percentage points (99.34\,\% vs.\ 99.35\,\%) in float mode across the injected-S/N range of our validation set}.
 \end{enumerate}
 
 % ============================================================
@@ -95,7 +95,7 @@ In this paper we present a complete neuromorphic FRB detection pipeline. Our con
 \label{results}
 % ============================================================
 
-The complete pipeline, described in detail in Methods, was characterized on synthetic Northern Cross filterbanks. Figure~\ref{fig:pipeline} shows the full pipeline architecture. We report the FDMT sensitivity analysis, SND performance, cascade noise statistics, hardware resource requirements and power consumption estimate, and validation against the Heimdall reference pipeline. Unless stated otherwise, all numerical results in this section use the Northern Cross instrument parameters ($N_f = 1024$, $\Delta t = 0.138$\,ms, $f_c = 408$\,MHz, 16\,MHz bandwidth, DM $\in [10, 3000]$\,pc\,cm$^{-3}$); a full listing is given in Appendix~\ref{app:nc_params}.
+The complete pipeline, described in detail in Methods, was characterized on synthetic Northern Cross filterbanks. Figure~\ref{fig:pipeline} shows the full pipeline architecture. We report the FDMT sensitivity analysis, SND performance, cascade noise statistics, hardware resource requirements and power consumption estimate, and validation against the Heimdall reference pipeline. Unless stated otherwise, all numerical results in this section use the Northern Cross instrument parameters ($N_f = 1024$, $\Delta t = 0.138$\,ms, $f_c = 408$\,MHz, 16\,MHz bandwidth, DM $\in [10, 3000]$\,pc\,cm$^{-3}$); a full listing is given in \sout{Appendix~\ref{app:nc_params}}\new{the Supplementary Information}.
 
 \begin{figure}[htbp]
   \centering
@@ -192,40 +192,18 @@ The sensitivity and false-positive rate of the pipeline depend on the encoder th
 \begin{equation}
   p(\theta) = \tfrac{1}{2}\operatorname{erfc}\!\bigl(\theta/\sqrt{2}\bigr).
 \end{equation}
-Table~\ref{tab:firerateXX} lists $p(\theta)$ for representative thresholds. Raw filterbank power follows a chi-squared distribution with a heavy right tail; a two-pass sigma-clipping normalisation (Methods~\ref{sec:encoding}) approximately restores Gaussian statistics, and the table values are recovered to within 1--2 percentage points absolute on a single Northern Cross observation. The measured rate is slightly below the theoretical value at low thresholds ($\theta \leq 1.0\sigma$) and above at high thresholds ($\theta \geq 1.5\sigma$), consistent with the slightly heavier-than-Gaussian tails of the RFI-affected NC noise distribution.
-
-\begin{table}[htbp]
-\centering
-\small
-\caption{Per-channel encoder fire probability $p(\theta)$ for the delta encoder
-  applied to Gaussian-normalised inputs.
-  Theoretical values from $p(\theta)=\tfrac{1}{2}\operatorname{erfc}(\theta/\sqrt{2})$;
-  measured values from the Northern Cross dataset after two-pass sigma-clipping normalisation
-  (Methods~\ref{sec:encoding}).}
-\label{tab:firerateXX}
-\begin{tabular}{ccl}
-\toprule
-$\theta$ ($\sigma$) & Theoretical $p(\theta)$ & Measured (NC data) \\
-\midrule
-1.0 & $1.587 \times 10^{-1}$ & $1.478 \times 10^{-1}$ \\
-1.25 & $1.057 \times 10^{-1}$ & $1.078 \times 10^{-1}$ \\
-1.5 & $6.681 \times 10^{-2}$ & $7.780 \times 10^{-2}$ \\
-2.0 & $2.275 \times 10^{-2}$ & $3.960 \times 10^{-2}$ \\
-2.5 & $6.210 \times 10^{-3}$ & $1.996 \times 10^{-2}$ \\
-3.0 & $1.350 \times 10^{-3}$ & $1.018 \times 10^{-2}$ \\
-\bottomrule
-\end{tabular}
-\end{table}
+\sout{Table~\ref{tab:firerateXX} lists $p(\theta)$ for representative thresholds.}\new{At the two pipeline operating thresholds: $\theta = 1.5\sigma$ gives $p = 6.68 \times 10^{-2}$ (theoretical) versus $7.78 \times 10^{-2}$ (measured on NC data); $\theta = 2.5\sigma$ gives $6.21 \times 10^{-3}$ versus $2.00 \times 10^{-2}$ respectively.} Raw filterbank power follows a chi-squared distribution with a heavy right tail; a two-pass sigma-clipping normalisation (Methods~\ref{sec:encoding}) approximately restores Gaussian statistics, and \sout{the table values are recovered}\new{these values are recovered} to within 1--2 percentage points absolute on a single Northern Cross observation. The measured rate is slightly below the theoretical value at low thresholds ($\theta \leq 1.0\sigma$) and above at high thresholds ($\theta \geq 1.5\sigma$), consistent with the slightly heavier-than-Gaussian tails of the RFI-affected NC noise distribution.
 
 In binary tree mode (Mode~A) two thresholds govern the cascade: the \emph{leaf threshold} $K_L$, applied at the cluster level (fan-in $C = 4$), and the \emph{internal threshold} $K_I$, applied at every level above (fan-in $B = 8$, except the root which has fan-in $B_\mathrm{root} = 4$). A node fires if and only if the number of simultaneously active inputs meets or exceeds its threshold. The noise fire rate propagates as
 \begin{align}
   p_1 &= P\!\left(\mathrm{Bin}(C,\, p_0) \geq K_L\right), \nonumber\\
-  p_{\ell+1} &= P\!\left(\mathrm{Bin}(B,\, p_\ell) \geq K_I\right), \quad \ell = 1, 2, \ldots
+  p_{\ell+1} &= P\!\left(\mathrm{Bin}(B,\, p_\ell) \geq K_I\right), \quad \ell = 1, 2, \ldots \label{eq:cascade}
 \end{align}
 where $p_0$ is the per-channel encoder fire rate. $K_L$ and $K_I$ are independent parameters: a permissive leaf threshold ($K_L = 1$, any one channel fires the cluster) can be combined with a strict internal threshold, or vice versa. The effective operating constraint is $K_I \leq B_\mathrm{root} - 1 = 3$: the root has $B_\mathrm{root} = 4$ inputs, and $K_I = B_\mathrm{root}$ requires all inputs to fire simultaneously. Integer-delay quantisation systematically distributes signal contributions across adjacent scrunched time slots, making the all-inputs-simultaneous condition unreachable even for arbitrarily bright or wide pulses; $K_I = B_\mathrm{root}$ is therefore excluded. Table~\ref{tab:binaryXX} sweeps the resulting $(K_L, K_I)$ space for the Northern Cross tree ($N_f = 1024$, $C = 4$, $B = 8$, $B_\mathrm{root} = 4$, four levels), reporting the root-level noise fire rate, the predicted worst-case matched-filter S/N, and the measured S/N at one representative operating point per multi-rate band.
 
 The matched-filter S/N in binary mode exhibits a pulse-width-dependent sensitivity floor. Treating the root output as a Bernoulli variable with signal rate $p_\mathrm{root,sig}$ and noise rate $p_\mathrm{root,noise}$, a boxcar matched filter of width $W$ samples gives
 \begin{equation}
+  \label{eq:snr_A}
   \mathrm{SNR}_A(W) = \sqrt{W}\;\frac{p_\mathrm{root,sig} - p_\mathrm{root,noise}}{\sqrt{p_\mathrm{root,noise}(1-p_\mathrm{root,noise})}}.
 \end{equation}
 For noise-suppressing configurations ($p_\mathrm{root,noise} \approx 0$), this simplifies to $p_\mathrm{root,sig}\sqrt{W/p_\mathrm{root,noise}}$, which diverges as $p_\mathrm{root,noise} \to 0$ and $W$ grows. The sensitivity floor, therefore, does not arise from noise contamination; it arises from signal loss at small $W$.
@@ -238,7 +216,9 @@ In float and graded modes no quorum is required: every channel's fractional cont
 
 Table~\ref{tab:binaryXX} reports the full sweep. The configuration $K_L = 4$, $K_I = 1$ achieves the highest measured S/N among viable binary-mode configurations across all four scrunch bands while maintaining a low noise rate ($p_\mathrm{noise} = 5.1 \times 10^{-3}$); $K_I = 1$ at the internal and root levels means any single branch satisfies the quorum, so quantisation scatter does not degrade signal recovery even at $W_S = 1$. Configurations with $K_I \geq 2$ produce zero measured S/N because quantisation scatter distributes signal contributions across adjacent time slots, preventing the simultaneous quorum from being met at any tree level regardless of signal brightness; noise is suppressed equally, but signal is lost by the cascade.
 
-This prediction is corroborated empirically by the parameter sweep described in Methods~\ref{sec:opsweep}: across all tested encoder thresholds and all injection DMs falling in the $S = 8$ and $S = 16$ bands, every configuration with $K_I \geq 2$ produces zero per-band completeness, confirming that the cascade failure at $W_S = 1$ is a structural consequence of the quantisation scatter mechanism rather than a threshold-calibration artefact. Figure~\ref{fig:sweep} shows the per-band completeness heatmap and Pareto characterisation of binary, graded, and float modes across the full sweep.
+This prediction is corroborated empirically by the parameter sweep described in Methods~\ref{sec:opsweep}: across all tested encoder thresholds and all injection DMs falling in the $S = 8$ and $S = 16$ bands, every configuration with $K_I \geq 2$ produces zero per-band completeness, confirming that the cascade failure at $W_S = 1$ is a structural consequence of the quantisation scatter mechanism rather than a threshold-calibration artefact.
+The per-band completeness heatmap of binary mode ($\theta = 1.5\sigma$, $\Theta = 8$, $\sigma_\mathrm{min} = 0.15$) shows a clear boundary: pairs satisfying $K_I = 1$ achieve non-zero completeness in all five scrunch bands, while all pairs with $K_I \geq 2$ fail entirely in the $S \geq 8$ bands.
+Pareto analysis of aggregate completeness against false positives per injection across $\Theta \in \{6,\ldots,10\}$ shows binary mode reaching up to $\sim$60\% completeness at $\lesssim$2 false positives per injection at the recommended operating point; graded and float modes achieve $>$95\% completeness at comparable false-positive rates, reflecting the sensitivity advantage of unthresholded accumulation.
 
 \begin{table}[htbp]
 \centering
@@ -251,7 +231,7 @@ This prediction is corroborated empirically by the parameter sweep described in 
   pipeline's sensitivity floor: any zero-output cell reflects a structural cascade failure,
   not insufficient signal amplitude.
   $p_{\rm noise}$: analytic root-level noise fire rate.
-  $\hat{S}(W\!=\!1)$: predicted worst-case matched-filter S/N from equation~(3)
+  $\hat{S}(W\!=\!1)$: predicted worst-case matched-filter S/N from equation~(\ref{eq:snr_A})
   ($\infty$ indicates $p_{\rm noise} \approx 0$ with signal also suppressed by the cascade).
   The four rightmost columns give the measured pipeline S/N at one operating point per
   multi-rate band (DM\,50: $W_S\!=\!36$, $S\!=\!1$; DM\,400: $W_S\!=\!7$, $S\!=\!2$;
@@ -318,59 +298,27 @@ This prediction is corroborated empirically by the parameter sweep described in 
   \label{fig:snd_modes}
 \end{figure}
 
-\begin{figure}[htbp]
-  \centering
-  \fbox{\parbox{0.85\textwidth}{\centering\vspace{5.0cm}
-    \textbf{[Figure~\ref{fig:sweep} placeholder]}\\[4pt]
-    Operating-point characterisation from the two-level parameter sweep
-    (Methods~\ref{sec:opsweep}).\\[8pt]
-    \emph{(a) Per-band completeness heatmap (binary mode)}:
-    rows $= (K_L, K_I)$ threshold pairs from the viable operating window;
-    columns $= $ scrunch bands ($S \in \{1, 2, 4, 8, 16\}$);
-    colour $= $ per-band detection completeness (green = 1, red = 0).
-    At $\theta = 1.5\sigma$, $\Theta = 8$, $\sigma_\mathrm{min} = 0.15$.
-    Recommended operating point ($K_L = 4$, $K_I = 1$) highlighted with border.\\[4pt]
-    \emph{(b) Pareto curves}: aggregate completeness vs.\ false positives per
-    injection for binary ($K_L = 4$, $K_I = 1$), graded ($\theta = 2.5\sigma$,
-    \sout{cap\,=\,128}\new{cap\,=\,255}), and float ($\theta = 1.5\sigma$) modes, across all tested
-    $\Theta \in \{6, 7, 8, 9, 10\}$.
-    \vspace{5.0cm}}}
-  \caption{Operating-point characterisation from the two-level parameter sweep
-    (Methods~\ref{sec:opsweep}).
-    \emph{(a)} Per-band detection completeness heatmap for binary mode
-    (Mode~A, $\theta = 1.5\sigma$, $\Theta = 8$, $\sigma_\mathrm{min} = 0.15$).
-    Each row is one $(K_L, K_I)$ threshold pair; each column is one scrunch band.
-    Configurations with $K_I \geq 2$ produce zero completeness in the
-    $S = 8$ and $S = 16$ bands (dark red), confirming the cascade analysis in
-    Section~\ref{sec:cascade_results}.
-    The recommended operating point ($K_L = 4$, $K_I = 1$, highlighted row)
-    achieves non-zero per-band completeness across all bands.
-    \emph{(b)} Pareto curves of aggregate detection completeness versus false
-    positives per injection for binary, graded, and float modes across all
-    tested detection thresholds $\Theta$.}
-  \label{fig:sweep}
-\end{figure}
-
 % ============================================================
 \subsection{Resource mapping onto neuromorphic hardware}
 % ============================================================
 
-Table~\ref{tab:resourcesXX} gives the per-component resource budget for the Northern Cross pipeline (parameters in Appendix~\ref{app:nc_params}). The dominant resource cost is the history ring-buffer, whose size depends on the tree activation mode (32\,bits/entry for float; 8\,bits for graded; 1\,bit for binary). In binary mode the entire history buffer (4.6\,MB) fits within the 19\,MB on-chip SRAM of a single SpiNNaker~2 chip. Graded (36.3\,MB) and float (145\,MB) modes require DRAM, with a commensurate increase in memory-access power.
+Table~\ref{tab:resourcesXX} gives the per-component resource budget for the Northern Cross pipeline (parameters in \sout{Appendix~\ref{app:nc_params}}\new{the Supplementary Information}). The dominant resource cost is the history ring-buffer, whose size depends on the tree activation mode (32\,bits/entry for float; 8\,bits for graded; 1\,bit for binary). In binary mode the entire history buffer (4.6\,MB) fits within the 19\,MB on-chip SRAM of a single SpiNNaker~2 chip. Graded (36.3\,MB) and float (145\,MB) modes require DRAM, with a commensurate increase in memory-access power.
 
 \begin{table}[htbp]
 \centering
 \small
-\setlength{\tabcolsep}{4.5pt}
-\caption{Per-band resource budget for the Northern Cross multi-rate SND pipeline
-  ($N_f = 1024$, $\Delta t = 0.138$\,ms, DM\,$\in[10,3000]$\,pc\,cm$^{-3}$,
-  $C=4$, $B=8$, 5 bands).
-  Encoder neurons (1024 per band) are listed under the total; synapse count covers
-  SND leaf and internal synapses only (leaf\,+\,internal, same for all modes).
-  History-buffer memory given for three tree activation modes.
-  Values derived from the hardware resource model;
-  see equation~(\ref{eq:hist_mem}) for the memory model.}
+\setlength{\tabcolsep}{4pt}
+\caption{Resource budget and chip mapping for the Northern Cross multi-rate SND pipeline
+  ($N_f = 1024$, $\Delta t = 0.138$\,ms, DM\,$\in[10,3000]$\,pc\,cm$^{-3}$, $C=4$, $B=8$).
+  \emph{Upper panel}: per-band breakdown; encoder neurons (1024 per band) included in total;
+  history buffer given for all three tree modes.
+  \emph{Lower panel}: total pipeline footprint on SpiNNaker~2 (19\,MB on-chip SRAM,
+  $\approx$152\,000 neurons per chip) and Loihi~2 ($\approx$1\,MB distributed SRAM,
+  $\approx$1\,000\,000 neurons per chip).
+  Values from the hardware resource model; see equation~(\ref{eq:hist_mem}).
+  Chips required reflects the neuron and synapse compute budget only (144\,000 neurons fits within one chip on both platforms); memory fit is shown separately in the Fits-in-chip-SRAM row.}
 \label{tab:resourcesXX}
-\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}} r r r r r r r r r @{}}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}} r r r r r r r r @{}}
 \toprule
 \multirow{2}{*}{$S$} & DM range & \multirow{2}{*}{SND neur.} & \multirow{2}{*}{Total neur.} &
   \multirow{2}{*}{Synapses} &
@@ -386,49 +334,19 @@ Table~\ref{tab:resourcesXX} gives the per-component resource budget for the Nort
 \midrule
 \textbf{Total} & & \textbf{138\,880} & \textbf{144\,000} & \textbf{1\,007\,880} &
   \textbf{145.3} & \textbf{36.3} & \textbf{4.60} \\
+\midrule\midrule
+\multicolumn{8}{@{}l}{\textit{Chip mapping (total pipeline: 144\,000 neurons, 1\,007\,880 synapses, 6.05\,MB synapse memory)}} \\
+\midrule
+\multicolumn{3}{@{}l}{} & \multicolumn{2}{c}{Binary (Mode~A)} & \multicolumn{2}{c}{Graded (Mode~B)} & Float (Mode~C) \\
+\cmidrule(lr){4-5}\cmidrule(lr){6-7}\cmidrule(l){8-8}
+\multicolumn{3}{@{}l}{} & SpiNNaker~2 & Loihi~2 & SpiNNaker~2 & Loihi~2 & Both \\
+\midrule
+\multicolumn{3}{@{}l}{History buffer} & \multicolumn{2}{c}{4.60\,MB} & \multicolumn{2}{c}{36.3\,MB} & 145.3\,MB \\
+\multicolumn{3}{@{}l}{Total memory (hist + synapse + state)} & \multicolumn{2}{c}{10.8\,MB} & \multicolumn{2}{c}{\sout{42.7}\new{42.8}\,MB} & 152.5\,MB \\
+\multicolumn{3}{@{}l}{Fits in chip SRAM?} & \textbf{Yes} & No & No & No & No \\
+\multicolumn{3}{@{}l}{Chips required} & 1 & 1 & 1 & 1 & 1 \\
 \bottomrule
 \end{tabular*}
-\end{table}
-
-\begin{table}[htbp]
-\centering
-\small
-\setlength{\tabcolsep}{5pt}
-\caption{Per-chip resource allocation for the Northern Cross pipeline on SpiNNaker~2 and
-  Loihi~2.  Neuron and synapse counts are mode-independent; memory figures are
-  per-mode.  ``On-chip'' means the history buffer fits within the on-chip SRAM;
-  ``DRAM'' means an external DRAM extension is required.
-  SpiNNaker~2 chip capacity from $152 \times 128$\,KB = 19\,MB SRAM and
-  $\approx$152\,000 neurons per chip at typical software densities;
-  Loihi~2 from 128 cores and $\approx$1\,MB distributed SRAM per chip.}
-\label{tab:chipXX}
-\begin{tabular}{l r r}
-\toprule
-Property & SpiNNaker~2 & Loihi~2 \\
-\midrule
-\multicolumn{3}{@{}l}{\textit{Mode-independent}} \\
-Neurons required        & 144\,000     & 144\,000 \\
-Chip capacity (neurons) & ${\approx}$152\,000 & ${\approx}$1\,000\,000 \\
-Chips required (neurons only) & 1 & 1 \\
-Total synapses    & 1\,007\,880  & 1\,007\,880 \\
-Synapse memory (6\,B/synapse) & 6.05\,MB & 6.05\,MB \\
-\midrule
-\multicolumn{3}{@{}l}{\textit{Binary mode (Mode~A, 1-bit history)}} \\
-History buffer          & 4.60\,MB & 4.60\,MB \\
-Total on-chip memory    & 10.8\,MB  & 10.8\,MB \\
-Fits in chip SRAM?      & \textbf{Yes} (10.8\,MB $<$ 19\,MB) & No (10.8\,MB $>$ 1\,MB) \\
-\midrule
-\multicolumn{3}{@{}l}{\textit{Graded mode (Mode~B, 8-bit history)}} \\
-History buffer          & 36.3\,MB & 36.3\,MB \\
-Total memory            & 42.7\,MB  & 42.7\,MB \\
-Memory mode             & DRAM & DRAM \\
-\midrule
-\multicolumn{3}{@{}l}{\textit{Float mode (Mode~C, 32-bit history)}} \\
-History buffer          & 145.3\,MB & 145.3\,MB \\
-Total memory            & 152.5\,MB  & 152.5\,MB \\
-Memory mode             & DRAM & DRAM \\
-\bottomrule
-\end{tabular}
 \end{table}
 
 
@@ -439,41 +357,11 @@ Memory mode             & DRAM & DRAM \\
 The power model (Methods~\ref{sec:hardware}) is evaluated at the operating point $\theta = 1.5\sigma$. \new{All SND estimates use SpiNNaker~2 energy parameters~\cite{hoppner2024spinnaker}; a Loihi~2 estimate would require chip-specific leakage and state-access figures not fully available in the published literature.}
 The \emph{static} term sums to $0.42$\,mW across all five bands and is identical for all tree modes.
 The \emph{dynamic} term, measured on a single Northern Cross filterbank, contributes $4.9$\,mW in float mode (encoder fire rate $7.8\,\%$, root non-zero output rate $96.9\,\%$; float mode is unthresholded, so the root produces a non-zero sum on any timestep where at least one channel fires) and $0.033$\,mW in binary mode with $K_L{=}4$, $K_I{=}1$ (root fire rate $1.9\,\%$).
-The \emph{history-buffer} access term (Methods, equation~\ref{eq:P_hist}) gives 6.88\,W in float mode (LPDDR4 DRAM), 1.72\,W in graded mode (DRAM), and 2.2\,mW in binary mode (on-chip SRAM). The history-buffer term depends only on memory technology (DRAM vs.\ on-chip SRAM) and is independent of the neuromorphic platform; it therefore applies equally to a Loihi~2 deployment. In float and graded modes, the history-buffer DRAM access term dominates all other contributions by more than three orders of magnitude; in binary mode, the history-buffer SRAM term dominates the sub-milliwatt dynamic power.
-The GPU reference consumes $17.6 \pm 1.2$\,W (Heimdall on RTX~6000~Ada; 30-file mean: $81.0 \pm 2.2$\,W active-window draw over $28.4 \pm 2.7$\,s wall-clock for a 130\,s file, duty-cycle-adjusted).
-Grand totals: float ${\approx}6.9$\,W (ratio ${\approx}2.6\times$ below GPU), graded ${\approx}1.7$\,W (${\approx}10\times$), binary ${\approx}2.6$\,mW (${\approx}6700\times$); see Table~\ref{tab:powerXX} for the full per-stage breakdown.
-
-\begin{table}[htbp]
-\centering
-\small
-\caption{Estimated power budget for the SND multi-rate pipeline on the Northern Cross
-  instrument ($N_f{=}1024$, five scrunch bands), evaluated at $\theta{=}1.5\sigma$ using
-  30 NC filterbanks (mean $\pm$ std).  Dynamic terms are measured; static and history-buffer terms
-  are modelled (Methods~\ref{sec:hardware}).
-  SND estimates use SpiNNaker~2 energy parameters ($E_\mathrm{spike} = 10$\,pJ, $E_\mathrm{leak} = 0.2$\,pJ/neuron/timestep, $E_\mathrm{SRAM} = 0.5$\,pJ/neuron/timestep~\cite{hoppner2024spinnaker}); the history-buffer term applies equally to Loihi~2 as it depends on memory technology rather than chip architecture.
-  Binary operating point: $K_L{=}4$, $K_I{=}1$.
-  GPU reference: Heimdall on RTX~6000~Ada, duty-cycle-adjusted real-time power $17.6 \pm 1.2$\,W ($81.0 \pm 2.2$\,W active-window draw, $28.4 \pm 2.7$\,s wall-clock, 30-file mean).  History buffer sizes: binary 4.60\,MB (1-bit, on-chip SRAM);
-  graded 36.3\,MB (8-bit, LPDDR4 DRAM); float 145.3\,MB (32-bit, LPDDR4 DRAM).}
-\label{tab:powerXX}
-\begin{tabular}{lrrrr}
-Stage & Float (mW) & Graded (mW) & Binary (mW) & GPU (mW) \\
-\midrule
-Encoder (dynamic)         &  0.011 &  0.011 &  0.011 & --- \\
-SND leaf L0 (dynamic)     &  0.230 &  0.230 &  0.000 & --- \\
-SND internal L1--L2 (dyn) &  4.487 &  4.487 &  0.015 & --- \\
-SND root L3 (dynamic)     &  0.146 &  0.146 &  0.007 & --- \\
-\midrule
-Total dynamic             &  4.875 &  4.875 &  0.033 & --- \\
-Leakage                   &  0.119 &  0.119 &  0.119 & --- \\
-State SRAM access         &  0.298 &  0.298 &  0.298 & --- \\
-\midrule
-History buffer (DRAM/SRAM) & 6888.0 & 1722.2 &   2.18 & --- \\
-\midrule
-\textbf{Grand total}      & \textbf{6893} & \textbf{1728} & \textbf{2.63} & \textbf{17600} \\
-GPU / SND ratio           & ${\approx}2.6\times$ & ${\approx}10\times$ & ${\approx}6692\times$ & --- \\
-\bottomrule
-\end{tabular}
-\end{table}
+\sout{The \emph{history-buffer} access term (Methods, equation~\ref{eq:P_hist}) gives 6.88\,W in float mode (LPDDR4 DRAM), 1.72\,W in graded mode (DRAM), and 2.2\,mW in binary mode (on-chip SRAM). The history-buffer term depends only on memory technology (DRAM vs.\ on-chip SRAM) and is independent of the neuromorphic platform; it therefore applies equally to a Loihi~2 deployment. In float and graded modes, the history-buffer DRAM access term dominates all other contributions by more than three orders of magnitude; in binary mode, the history-buffer SRAM term dominates the sub-milliwatt dynamic power.}
+\new{The \emph{history-buffer} access term (Methods, equation~\ref{eq:P_hist}) gives $243$\,mW in float mode (LPDDR4 DRAM, aggregate bandwidth 19.5\,GB/s), $60.8$\,mW in graded mode (DRAM, 4.9\,GB/s), and $0.61$\,mW in binary mode (on-chip SRAM). Both DRAM modes are within the SpiNNaker~2 LPDDR4 bandwidth limit of $25.6$\,GB/s~\cite{hoppner2024spinnaker}. The history-buffer term depends only on memory technology (DRAM vs.\ on-chip SRAM) and is independent of the neuromorphic platform; it therefore applies equally to a Loihi~2 deployment. In float and graded modes, the history-buffer DRAM access term dominates all other contributions by two orders of magnitude; in binary mode, all three terms (dynamic $0.73$\,mW, static $0.42$\,mW, history-buffer SRAM $0.61$\,mW) are comparable.}
+The GPU reference consumes \sout{$17.6 \pm 1.2$}\new{$18.94$}\,W (Heimdall on RTX~6000~Ada; 30-file mean: $81.0 \pm 2.2$\,W active-window draw over \sout{$28.4 \pm 2.7$}\new{$30.45$}\,s wall-clock for a 130\,s file, duty-cycle-adjusted).
+\sout{Grand totals: float ${\approx}6.9$\,W (ratio ${\approx}2.6\times$ below GPU), graded ${\approx}1.7$\,W (${\approx}10\times$), binary ${\approx}2.6$\,mW (${\approx}6700\times$); see Table~\ref{tab:powerXX} for the full per-stage breakdown.}
+\new{Grand totals: float ${\approx}244$\,mW (ratio ${\approx}78\times$ below GPU), graded ${\approx}61$\,mW (${\approx}310\times$), binary ${\approx}1.75$\,mW (${\approx}10{,}800\times$); see Supplementary Table~\ref{tab:powerXX} for the full per-stage breakdown.}
 
 % ============================================================
 \subsection{Validation against the Heimdall operational reference}
@@ -501,9 +389,24 @@ GPU / SND ratio           & ${\approx}2.6\times$ & ${\approx}10\times$ & ${\appr
 
 The validation campaign is described in Methods~\ref{sec:validation}: 950 synthetic Northern Cross filterbanks, 12{,}350 injected FRBs (SGB profile, DM log-uniform in $[20, 3000]$\,pc\,cm$^{-3}$, S/N uniform in $[3, 13]$). The comparison is intended to characterise the sensitivity of the dedispersion stage rather than to benchmark the full pipeline against a mature operational system; SND is run with only the components needed for this characterisation: a delta-encoder, the multi-rate SND dedispersion tree, per-band DM-scaled matched filters, candidate detection by connected-component labelling, and cross-band candidate merging.
 
-SND in float mode ($\theta = 1.5\sigma$) detects 12{,}269 of 12{,}350 injections (99.34\,\%), compared to 12{,}270 for Heimdall (99.35\,\%). Among matched candidates, DM residuals have a median of $+0.017$\,\% and an interquartile range of $0.55$\,\%; arrival-time residuals have a median of $-0.14$\,ms and an interquartile range of $1.66$\,ms, consistent with the DM-grid spacing and boxcar time resolution at each scrunch band. Figure~\ref{fig:validation} shows the completeness as a function of injected S/N and DM, and the DM recovery for matched detections. Graded and binary mode comparisons are characterised via the parameter sweep described in Methods~\ref{sec:opsweep}, with recommended operating points selected according to the cascade noise analysis in Section~\ref{sec:cascade_results}.
+SND in float mode ($\theta = 1.5\sigma$) detects 12{,}269 of 12{,}350 injections (99.34\,\%), compared to 12{,}270 for Heimdall (99.35\,\%). Among matched candidates, DM residuals have a median of $+0.017$\,\% and an interquartile range of $0.55$\,\%; arrival-time residuals have a median of $-0.14$\,ms and an interquartile range of $1.66$\,ms, consistent with the DM-grid spacing and boxcar time resolution at each scrunch band. Figure~\ref{fig:validation} shows the completeness as a function of injected S/N and DM, and the DM recovery for matched detections. Graded and binary mode comparisons are characterised via the parameter sweep described in Methods~\ref{sec:opsweep}, with recommended operating points selected according to the cascade noise analysis in Section~\ref{sec:cascade_results}. Figure~\ref{fig:binary_completeness} shows the detection completeness for the recommended binary-mode operating point on the same validation set.
 
-False-positive rates are not reported here. This validation campaign applies only basic RFI mitigation (channel flagging and zero-DM subtraction) and no multi-beam coincidence filter or candidate classifier; the raw false-positive count therefore reflects the behaviour of a minimal pipeline and is not representative of an operational deployment. Integrating a dedicated RFI mitigation front-end and candidate classifier is expected to reduce false positives substantially, as demonstrated in operational deployments of Heimdall and similar pipelines, but is outside the scope of this work.
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig_binary_completeness.pdf}
+  \caption{Detection completeness for the SND pipeline in binary mode
+    ($K_L = 4$, $K_I = 1$, $\theta = 1.5\sigma$, $\Theta = 8$, $\sigma_\mathrm{min} = 0.15$)
+    on the same 950 synthetic Northern Cross filterbanks and 12{,}350 injected FRBs
+    used for float-mode validation (Figure~\ref{fig:validation}).
+    \emph{(a)} Detection completeness vs.\ injected S/N.
+    \emph{(b)} Detection completeness vs.\ injected DM; dashed vertical lines mark the
+    multi-rate band boundaries ($S = 1, 2, 4, 8, 16$).
+    The drop in completeness at high DM reflects the $W_S = 1$ cascade sensitivity floor
+    in the high-scrunch bands (Section~\ref{sec:cascade_results}).}
+  \label{fig:binary_completeness}
+\end{figure}
+
+False-positive rates are not reported here. This validation campaign applies only basic RFI mitigation (\sout{channel flagging and zero-DM subtraction}\new{windowed channel flagging via a per-sub-window MAD variance test, and optional thresholded zero-DM subtraction that removes only anomalous broadband bursts exceeding $5\sigma$ above baseline}) and no multi-beam coincidence filter or candidate classifier; the raw false-positive count therefore reflects the behaviour of a minimal pipeline and is not representative of an operational deployment. Integrating a dedicated RFI mitigation front-end and candidate classifier is expected to reduce false positives substantially, as demonstrated in operational deployments of Heimdall and similar pipelines, but is outside the scope of this work.
 
 % ============================================================
 \section{Discussion}
@@ -549,35 +452,9 @@ All processing is performed in a streaming, chunk-by-chunk fashion. Consecutive 
 \label{sec:hardware}
 % ============================================================
 
-The pipeline is mapped onto two contemporary neuromorphic platforms: SpiNNaker~2 and Loihi~2. The key parameters of each are summarised in Table~\ref{tab:hardware}.
+The pipeline is mapped onto two contemporary neuromorphic platforms: SpiNNaker~2 and Loihi~2. Key specifications are summarised in Supplementary Table~\ref{tab:platforms}.
 
-\begin{table}[htbp]
-\centering
-\small
-\setlength{\tabcolsep}{6pt}
-\caption{Key parameters of the two neuromorphic platforms used in this work.
-  SRAM figures are per chip.  Neuron capacity reflects typical software neuron
-  densities in large network configurations.
-  $^a$Loihi~2 energy is per synaptic operation (pJ/OP) measured on a sensor-fusion benchmark~\cite{isik2024loihi2}; the SpiNNaker~2 figure is per spike event~\cite{hoppner2024spinnaker}. These are not directly comparable.}
-\label{tab:hardware}
-\begin{tabular}{lll}
-\toprule
-Parameter & SpiNNaker~2 & Loihi~2 \\
-\midrule
-Process node             & 22\,nm FD-SOI (GF22)             & Intel~4 (7\,nm EUV) \\
-Compute units per chip   & 152 ARM Cortex-M4F PEs           & 128 neuromorphic cores \\
-On-chip SRAM per chip    & 19\,MB (152\,$\times$\,128\,KB)  & ${\approx}1$\,MB (128\,$\times\,{\approx}8$\,KB) \\
-SRAM organisation        & Single shared pool               & Distributed per core \\
-Neuron capacity per chip & ${\approx}$152\,000              & ${\approx}$1\,000\,000 \\
-Max synaptic delay       & Routing-schedule configurable    & 63 timesteps \\
-Spike payload width      & 32\,bits (int or float)          & Up to 32\,bits (integer only) \\
-Per-spike energy         & ${\approx}10$\,pJ                & ${\approx}11$\,pJ per synaptic op$^a$\\
-Typical chip power       & ${\approx}2$\,W                  & ${\approx}1$\,W      \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-\textbf{SpiNNaker~2}~\cite{mayr2019spinnaker,hoppner2024spinnaker} was developed at TU~Dresden and the University of Manchester, fabricated in the GlobalFoundries 22\,nm FD-SOI CMOS process. Each chip integrates 152 ARM Cortex-M4F processing elements (PEs), each with 128\,KB of private SRAM, for a total of approximately 19\,MB of on-chip SRAM per die. Neuron dynamics are executed in software on the PE array, which allows flexible neuron models at the cost of a minimum software-defined simulation timestep; typical deployments use 1\,ms. Spike communication is packet-based: each event carries a routing key and a 32-bit payload, enabling graded-value propagation through the tree. Axonal delays are supported at single-timestep resolution via the routing schedule, directly implementing the dispersive shift $\delta_c(d)$ without additional circuitry. Per-spike energy consumption on this process node is estimated at $E_\mathrm{spike} \approx 10$\,pJ~\cite{hoppner2024spinnaker}. The SpiNNcloud commercial board aggregates 48 chips at a board-level power of approximately 100\,W, supporting approximately 7.3 million neurons per board at typical software neuron densities.
+\textbf{SpiNNaker~2}~\cite{mayr2019spinnaker,hoppner2024spinnaker,gonzalez2024spinnaker2} was developed at TU~Dresden and the University of Manchester, fabricated in the GlobalFoundries 22\,nm FD-SOI CMOS process. Each chip integrates 152 ARM Cortex-M4F processing elements (PEs), each with 128\,KB of private SRAM, for a total of approximately 19\,MB of on-chip SRAM per die. Neuron dynamics are executed in software on the PE array, which allows flexible neuron models at the cost of a minimum software-defined simulation timestep; typical deployments use 1\,ms. Spike communication is packet-based: each event carries a routing key and a 32-bit payload, enabling graded-value propagation through the tree. Axonal delays are supported at single-timestep resolution via the routing schedule, directly implementing the dispersive shift $\delta_c(d)$ without additional circuitry. Per-spike energy consumption on this process node is estimated at $E_\mathrm{spike} \approx 10$\,pJ~\cite{hoppner2024spinnaker}. The SpiNNcloud commercial board aggregates 48 chips at a board-level power of approximately 100\,W, supporting approximately 7.3 million neurons per board at typical software neuron densities.
 
 \textbf{Loihi~2}~\cite{davies2021loihi} is Intel's second-generation neuromorphic research chip, fabricated in the Intel~4 (7\,nm EUV) process. Each chip contains 128 neuromorphic cores; each core supports up to 8192 neuron compartments, giving a total capacity of approximately 1\,million neurons per chip. Per-synapse delays are configurable in integer timestep increments up to 63 timesteps; this limit applies to direct synaptic connections between adjacent tree nodes, not to the full dispersive sweep. In SND the long-range delays are implemented as ring-buffer read offsets in neuron compartment SRAM, so the 63-timestep constraint does not cap the maximum processable DM. Spike messages carry a programmable integer payload of up to 32\,bits; the cores are integer-only, so float-mode propagation (Mode~C) on Loihi~2 requires a large-cap graded mode (Section~\ref{sec:snd}). An on-chip mesh interconnect provides multicast routing with latency sub-dominant to the simulation timestep in standard configurations. The chip draws approximately 1\,W in typical operating configurations at a 1\,ms timestep; a per-synaptic-operation energy of ${\approx}10$--$12$\,pJ has been reported for a sensor-fusion benchmark~\cite{isik2024loihi2}, though a direct per-spike figure analogous to SpiNNaker~2's packet-energy measurement is not available. The Hala Point system~\cite{intel_halapoint_2024}, deployed at Sandia National Laboratories, aggregates 1152 Loihi~2 chips within a 2.6\,kW power envelope to provide more than one billion neurons. Unlike SpiNNaker~2's single shared SRAM pool, Loihi~2 SRAM is distributed per neurocore: each of the 128 cores on a chip holds approximately 8\,KB of local compartment and synapse RAM, giving a total of roughly 1\,MB per chip. No pipeline mode fits within this budget for the Northern Cross configuration, so history-buffer DRAM access is unavoidable on Loihi~2 regardless of the activation mode selected.
 
@@ -602,7 +479,7 @@ with $s_i(\cdot)$ the spike train from input $i$ and synaptic weight $w_i$ (unit
 \label{sec:encoding}
 % ============================================================
 
-The encoding layer converts the raw per-channel power spectrogram $P_c(t)$ into a spike raster $x_c(t)$ before entering the SND tree. Raw filterbank power follows an approximately exponential (chi-squared) distribution. A two-pass sigma-clipping normalisation is applied before encoding: (1) compute initial $\mu_0, \sigma_0$ per channel; (2) clip $P_c$ to $[\mu_0 - 5\sigma_0, \mu_0 + 5\sigma_0]$; (3) recompute $\mu, \sigma$ from the clipped values; (4) apply clipped statistics to the original data. This recovers the theoretical fire rates in Table~\ref{tab:firerateXX} to within $\sim$2--3\,\% on real Northern Cross data. Two encoder types are used in this work:
+The encoding layer converts the raw per-channel power spectrogram $P_c(t)$ into a spike raster $x_c(t)$ before entering the SND tree. Raw filterbank power follows an approximately exponential (chi-squared) distribution. A two-pass sigma-clipping normalisation is applied before encoding: (1) compute initial $\mu_0, \sigma_0$ per channel; (2) clip $P_c$ to $[\mu_0 - 5\sigma_0, \mu_0 + 5\sigma_0]$; (3) recompute $\mu, \sigma$ from the clipped values; (4) apply clipped statistics to the original data. This recovers the theoretical fire rates \sout{in Table~\ref{tab:firerateXX}}\new{quoted in Section~\ref{sec:cascade_results}} to within $\sim$2--3\,\% on real Northern Cross data. Two encoder types are used in this work:
 
 \textbf{Delta encoding}: each channel is z-score normalised and thresholded,
 \begin{equation}
@@ -674,7 +551,7 @@ The DM range is partitioned into bands $(d_{\ell}, d_{\ell+1})$ by the criterion
   S \cdot \Delta t \;\leq\; \tau_{\mathrm{smear}}(d_\ell)
   \;=\; K_{\mathrm{DM}}\, d_\ell \,\frac{\Delta f}{f_c^3},
 \end{equation}
-where $\Delta f$ is the per-channel bandwidth and $f_c$ is the centre frequency. Concretely, $\tau_\mathrm{smear}$ is the intra-channel dispersive smearing at the band's lowest DM: the maximum time broadening of a delta-function pulse within a single frequency channel. The criterion ensures that the scrunched sample interval does not exceed this natural smearing width, so time-averaging by factor $S$ removes only information that is already blurred by dispersion. Equivalently, the SND integer-delay quantisation error ($\pm S/2$ native samples), which scales with $S$, remains within the pulse width at each band boundary. For the Northern Cross (Appendix~\ref{app:nc_params}) this criterion produces five bands: $S = 1$ for $d \lesssim 289$\,pc\,cm$^{-3}$, $S = 2$ for $289 \lesssim d \lesssim 578$\,pc\,cm$^{-3}$, $S = 4$ for $578 \lesssim d \lesssim 1157$\,pc\,cm$^{-3}$, $S = 8$ for $1157 \lesssim d \lesssim 2313$\,pc\,cm$^{-3}$, and $S = 16$ for $d \gtrsim 2313$\,pc\,cm$^{-3}$. Each band runs an independent SND tree with an instrument descriptor using $S \cdot \Delta t$ as its effective sample interval.
+where $\Delta f$ is the per-channel bandwidth and $f_c$ is the centre frequency. Concretely, $\tau_\mathrm{smear}$ is the intra-channel dispersive smearing at the band's lowest DM: the maximum time broadening of a delta-function pulse within a single frequency channel. The criterion ensures that the scrunched sample interval does not exceed this natural smearing width, so time-averaging by factor $S$ removes only information that is already blurred by dispersion. Equivalently, the SND integer-delay quantisation error ($\pm S/2$ native samples), which scales with $S$, remains within the pulse width at each band boundary. For the Northern Cross (\sout{Appendix~\ref{app:nc_params}}\new{Supplementary Information}) this criterion produces five bands: $S = 1$ for $d \lesssim 289$\,pc\,cm$^{-3}$, $S = 2$ for $289 \lesssim d \lesssim 578$\,pc\,cm$^{-3}$, $S = 4$ for $578 \lesssim d \lesssim 1157$\,pc\,cm$^{-3}$, $S = 8$ for $1157 \lesssim d \lesssim 2313$\,pc\,cm$^{-3}$, and $S = 16$ for $d \gtrsim 2313$\,pc\,cm$^{-3}$. Each band runs an independent SND tree with an instrument descriptor using $S \cdot \Delta t$ as its effective sample interval.
 
 After per-band candidate detection, candidates from all bands are merged by clustering in (DM, time): two candidates are merged if $|\Delta \mathrm{DM}| \leq 20$\,pc\,cm$^{-3}$ and $|\Delta t| \leq 200$\,ms, retaining the highest-S/N representative.
 
@@ -705,7 +582,7 @@ Candidate events are extracted from the S/N plane by: (1)~thresholding at a conf
 \label{sec:cascade}
 % ============================================================
 
-For binary Mode~A, the fire probability at each tree level is given by the binomial cascade in equation~(2). Table~\ref{tab:binaryXX} (Section~\ref{sec:cascade_results}) gives the predicted and measured root noise rates for the Northern Cross tree configuration. The pulse-width-dependent S/N formula (equation~(3)) follows from treating the root output as a Bernoulli random variable: the matched-filter signal is $p_\mathrm{root,sig} \cdot W$ fires, the expected noise is $p_\mathrm{root,noise} \cdot W$, and the noise fluctuation scales as $\sqrt{p_\mathrm{root,noise}(1-p_\mathrm{root,noise})\cdot W}$.
+For binary Mode~A, the fire probability at each tree level is given by the binomial cascade in equation~(\ref{eq:cascade}). Table~\ref{tab:binaryXX} (Section~\ref{sec:cascade_results}) gives the predicted and measured root noise rates for the Northern Cross tree configuration. The pulse-width-dependent S/N formula (equation~(\ref{eq:snr_A})) follows from treating the root output as a Bernoulli random variable: the matched-filter signal is $p_\mathrm{root,sig} \cdot W$ fires, the expected noise is $p_\mathrm{root,noise} \cdot W$, and the noise fluctuation scales as $\sqrt{p_\mathrm{root,noise}(1-p_\mathrm{root,noise})\cdot W}$.
 
 For graded Mode~B, cascade saturation occurs when the mean node output at any level reaches the cap $N$. Once a level saturates, signal and noise both produce the same clipped value and all discrimination is lost: a bright FRB and pure noise are indistinguishable at the root. Saturation propagates upward from the first level that clips; the effective constraint is therefore that the \emph{leaf} node mean must remain below $N$. For the Northern Cross leaf cluster (fan-in $C = 4$, no internal threshold) the expected leaf output under noise is $C \cdot p = 4p$, which reaches $N = 15$ at $p \approx 3.75\,\%$ ($\theta \lesssim 1.8\sigma$); however, the higher-level sums amplify residual leaf mean, and empirical Monte Carlo simulation of the full four-level tree shows the root mean approaches $N = 15$ for $\theta \lesssim 2.25\sigma$. At the operating point $\theta = 2.5\sigma$ ($p = 0.62\,\%$) the root noise distribution is approximately $\mathcal{N}(6.4,\,2.5^2)$, well below the cap and with sufficient variance for the matched filter to operate normally. The saturation threshold depends on tree depth and fan-in; for shallower two-level trees ($L = 2$, same $C = 4$, $B = 8$) it relaxes to $\theta \geq 1.6\sigma$. The operational cap chosen in this work is $N = 255$ (Mode~B, 8-bit), which removes the saturation constraint for all practical thresholds: at $\theta = 1.5\sigma$ the root noise mean under cap\,=\,255 is approximately 68, well below the cap. The cap\,=\,15 analysis above quantifies the saturation boundary that motivates this choice.
 
@@ -752,20 +629,29 @@ float history buffer reaches 707\,MB, dominated by deep ring buffers at high DM 
 sweep at DM\,$= 3000$ spans ${\approx}42\,500$ native samples); multi-rate scrunching reduces
 this by a factor of approximately $5\times$ across all modes.
 
-Per-band resource figures are tabulated in Tables~\ref{tab:resourcesXX} and~\ref{tab:chipXX} in Results. Power estimates follow the model:
+Per-band resource figures are tabulated in \sout{Tables~\ref{tab:resourcesXX} and~\ref{tab:chipXX}}\new{Table~\ref{tab:resourcesXX}} in Results. Power estimates follow the model:
 \begin{align}
   P_\mathrm{dyn}  &= N \cdot r \cdot f_S \cdot E_\mathrm{spike}, \label{eq:P_dyn}\\
   P_\mathrm{static} &= N \cdot f_S \cdot (E_\mathrm{leak} + E_\mathrm{SRAM}), \label{eq:P_static}\\
   P_\mathrm{hist}   &= W_\mathrm{buf} \cdot f_S \cdot E_\mathrm{mem}, \label{eq:P_hist}
 \end{align}
-where $N$ is the number of neurons in the band, $r$ is the mean fire rate, $f_S = 1/\Delta t_S$ is the scrunched sample rate, and $W_\mathrm{buf}$ is the band history buffer in \sout{16-bit words}\new{16-bit words (the assumed minimum memory access granularity; the choice of word size cancels between $W_\mathrm{buf}$ and $E_\mathrm{mem}$, which are quoted consistently as per-word quantities)} (accessed once per sample in a streaming implementation). $E_\mathrm{mem}$ is 25\,pJ/word for LPDDR4 DRAM or 0.25\,pJ/word for on-chip SRAM. All SND power estimates are for SpiNNaker~2, where we use $E_\mathrm{spike} = 10$\,pJ, $E_\mathrm{leak} = 0.2$\,pJ/neuron/timestep, and $E_\mathrm{SRAM} = 0.5$\,pJ/neuron/timestep, consistent with published characterisations of the 22\,nm FD-SOI process~\cite{hoppner2024spinnaker}. \new{A corresponding Loihi~2 estimate would require published values for $E_\mathrm{leak}$ and $E_\mathrm{SRAM}$ on the Intel~4 process, which are not available in the open literature; a per-synaptic-operation energy of ${\approx}10$--$12$\,pJ has been reported for Loihi~2 in a sensor-fusion context~\cite{isik2024loihi2}, comparable to the SpiNNaker~2 per-spike value. The history-buffer term $P_\mathrm{hist}$ depends only on memory technology (DRAM or SRAM) and applies unchanged to a Loihi~2 deployment.} Equations~(\ref{eq:P_static}) and~(\ref{eq:P_hist}) are model-only and give $P_\mathrm{static} = 0.42$\,mW (all modes, identical) and $P_\mathrm{hist} = 6.92$\,W (Mode~C, DRAM), $1.73$\,W (Mode~B, DRAM), $2.2$\,mW (Mode~A, SRAM). Equation~(\ref{eq:P_dyn}) requires per-level mean fire rates and is reported in Table~\ref{tab:powerXX} after measurement. GPU comparison uses measured data from Heimdall running on an RTX~6000~Ada, averaged over 30 Northern Cross filterbanks: 130\,s files, $28.4 \pm 2.7$\,s mean wall-clock runtime, $81.0 \pm 2.2$\,W mean active-window draw ($632 \pm 44$\,mWh per file; GPU utilisation $\geq 25\,\%$ window), duty-cycle ($21.8 \pm 2.1\,\%$) adjusted real-time power $17.6 \pm 1.2$\,W.
+\sout{where $N$ is the number of neurons in the band, $r$ is the mean fire rate, $f_S = 1/\Delta t_S$ is the scrunched sample rate, and $W_\mathrm{buf}$ is the band history buffer in 16-bit words (accessed once per sample in a streaming implementation).}
+\new{where $N$ is the number of neurons in the band, $r$ is the mean fire rate, $f_S = 1/\Delta t_S$ is the scrunched sample rate, and}
+% NEW: equation for W_buf (replaces old "W_buf = total buffer size in 16-bit words")
+\begin{equation}
+  W_\mathrm{buf} = (N_\mathrm{syn} + N_\mathrm{neu} + N_\mathrm{enc})\,\frac{\max(1,\,B_\mathrm{hist}/8)}{2}
+  \label{eq:W_buf}
+\end{equation}
+\new{is the aggregate number of ring-buffer accesses per timestep in 16-bit word equivalents. Here $N_\mathrm{syn}$ is the total number of SND synapses (each contributes one ring-buffer \emph{read} per timestep), $N_\mathrm{neu}$ is the number of SND neurons (each contributes one ring-buffer \emph{write} per timestep), $N_\mathrm{enc}$ is the number of encoder channels (one write per channel per timestep into the input spike buffer), and $B_\mathrm{hist} \in \{1, 8, 32\}$\,bits is the storage width per ring-buffer value. The factor $\max(1, B_\mathrm{hist}/8)/2$ converts from bytes per access to 16-bit word equivalents. The aggregate ring-buffer bandwidth requirement is $\mathrm{BW} = W_\mathrm{buf} \times 2 \times f_S$\,bytes/s; this must not exceed the hardware memory bus capacity.}
+
+$E_\mathrm{mem}$ is 25\,pJ per 16-bit word for LPDDR4 DRAM or 0.25\,pJ/word for on-chip SRAM. All SND power estimates are for SpiNNaker~2, where we use $E_\mathrm{spike} = 10$\,pJ, $E_\mathrm{leak} = 0.2$\,pJ/neuron/timestep, and $E_\mathrm{SRAM} = 0.5$\,pJ/neuron/timestep, consistent with published characterisations of the 22\,nm FD-SOI process~\cite{hoppner2024spinnaker}. \new{A corresponding Loihi~2 estimate would require published values for $E_\mathrm{leak}$ and $E_\mathrm{SRAM}$ on the Intel~4 process, which are not available in the open literature; a per-synaptic-operation energy of ${\approx}10$--$12$\,pJ has been reported for Loihi~2 in a sensor-fusion context~\cite{isik2024loihi2}, comparable to the SpiNNaker~2 per-spike value. The history-buffer term $P_\mathrm{hist}$ depends only on memory technology (DRAM or SRAM) and applies unchanged to a Loihi~2 deployment.} Equations~(\ref{eq:P_static}) and~(\ref{eq:P_hist}) are model-only and give $P_\mathrm{static} = 0.42$\,mW (all modes, identical) and \sout{$P_\mathrm{hist} = 6.92$\,W (Mode~C, DRAM), $1.73$\,W (Mode~B, DRAM), $2.2$\,mW (Mode~A, SRAM).}\new{$P_\mathrm{hist} = 243$\,mW (Mode~C, DRAM, BW\,=\,19.5\,GB/s), $60.8$\,mW (Mode~B, DRAM, 4.9\,GB/s), $0.61$\,mW (Mode~A, SRAM). Both DRAM modes are within the SpiNNaker~2 LPDDR4 bandwidth of 25.6\,GB/s~\cite{hoppner2024spinnaker}.} Equation~(\ref{eq:P_dyn}) requires per-level mean fire rates and is reported in \sout{Table~\ref{tab:powerXX}}\new{the Power consumption estimate section of Results} after measurement. GPU comparison uses measured data from Heimdall running on an RTX~6000~Ada, averaged over 30 Northern Cross filterbanks: 130\,s files, \sout{$28.4 \pm 2.7$}\new{$30.45$}\,s mean wall-clock runtime, $81.0 \pm 2.2$\,W mean active-window draw (\sout{$632 \pm 44$}\new{$683$}\,mWh per file; GPU utilisation $\geq 25\,\%$ window), duty-cycle (\sout{$21.8 \pm 2.1\,\%$}\new{$23.4\,\%$}) adjusted real-time power \sout{$17.6 \pm 1.2$\,W}\new{$18.94$\,W}.
 
 % ============================================================
 \subsection{Operating-point selection}
 \label{sec:opsweep}
 % ============================================================
 
-The binary-mode parameter space has five degrees of freedom: encoder threshold $\theta$, leaf threshold $K_L$, internal threshold $K_I$, detection S/N threshold $\Theta$, and matched-filter noise floor $\sigma_\mathrm{min}$ (Section~\ref{sec:mf}). For the Northern Cross configuration, the sweep covers seven values of $\theta \in \{0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0\}\,\sigma$, ten $(K_L, K_I)$ pairs drawn from the viable operating window (Table~\ref{tab:binaryXX}), five detection thresholds $\Theta \in \{6, 7, 8, 9, 10\}$, and four noise-floor values $\sigma_\mathrm{min} \in \{0, 0.1, 0.15, 0.2\}$, for a total of $7 \times 10 \times 5 \times 4 = 1\,400$ binary-mode parameter combinations. Graded and float modes add a further $7 \times 5 = 35$ combinations each (no noise-floor dimension; $\sigma_\mathrm{min}$ is not applied to non-binary planes).
+The binary-mode parameter space has five degrees of freedom: encoder threshold $\theta$, leaf threshold $K_L$, internal threshold $K_I$, detection S/N threshold $\Theta$, and matched-filter noise floor $\sigma_\mathrm{min}$ (Section~\ref{sec:mf}). For the Northern Cross configuration, the sweep covers \sout{seven}\new{five} values of $\theta \in \{\sout{0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0}$\new{$0.75, 1.0, 1.25, 1.5, 2.0$}\}\,\sigma$ \new{(encoder thresholds $\geq 2.5\sigma$ produce negligible sensitivity in binary mode on NC data and are excluded)}, \sout{ten}\new{eight} $(K_L, K_I)$ pairs drawn from the viable operating window (Table~\ref{tab:binaryXX}) \new{\textbf{[exclusion criterion — confirm from sweep results]}}, five detection thresholds $\Theta \in \{6, 7, 8, 9, 10\}$, and four noise-floor values $\sigma_\mathrm{min} \in \{0, 0.1, 0.15, 0.2\}$, for a total of $\sout{7 \times 10 \times 5 \times 4 = 1\,400}$\new{$5 \times 8 \times 5 \times 4 = 800$} binary-mode parameter combinations. Graded and float modes add a further $\sout{7}\new{5} \times 5 = \sout{35}\new{25}$ combinations each (no noise-floor dimension; $\sigma_\mathrm{min}$ is not applied to non-binary planes).
 
 The DM-time output plane is determined solely by $(\theta, K_L, K_I)$; varying $\Theta$ or $\sigma_\mathrm{min}$ affects only the downstream matched-filter and candidate-detection stages. The sweep is therefore organised as a two-stage procedure: a single encode-plus-SND run for each $(\theta, K_L, K_I)$ triple, followed by replaying the matched filter and candidate detection over the cached DM-time planes for all $(\Theta, \sigma_\mathrm{min})$ combinations.
 
@@ -783,27 +669,30 @@ Both SND and Heimdall are run with their default configurations (SND: $\theta = 
 \backmatter
 
 \bmhead{Acknowledgments}
-Thank you to Andrea Germindardi and people at the Northern Cross etc...
+The Northern Cross filterbank dataset used for validation was acquired and provided by Andrea Geminardi (INAF, Istituto di Radioastronomia). The author thanks the Northern Cross team at the Medicina Radio Observatory for access to the observing infrastructure.
 
-% \bmhead{Supplementary information}
+% [New section]
+\section*{Declarations}
 
-% \section*{Declarations}
-% \begin{itemize}
-% \item Funding
-% \item Conflict of interest/Competing interests
-% \item Ethics approval
-% \item Consent to participate
-% \item Consent for publication
-% \item Availability of data and materials
-% \item Code availability
-% \item Authors' contributions
-% \end{itemize}
+\bmhead{Author contributions}
+A.M.\ conceived and developed the Spiking Neural Dedispersion algorithm and multi-rate pipeline, designed and implemented the hardware resource model and power estimation framework, performed all numerical experiments, generated all figures, and wrote the manuscript in its entirety. The Northern Cross filterbank dataset used for validation was acquired by A.G.\ (Andrea Geminardi).
 
-\begin{appendices}
+\bmhead{Availability of data and materials}
+The Northern Cross filterbank dataset and injection catalogues used for validation are available from the corresponding author upon reasonable request. The SND pipeline software is publicly available at [URL/DOI].
 
-\section{Northern Cross instrument and pipeline parameters}
+% [New section]
+\bmhead{Competing interests}
+The author declares no competing interests.
+
+% [New section]
+\bmhead{Funding}
+Not applicable.
+
+% [New section — moved from Appendix]
+\bmhead{Supplementary information}
+
+\noindent\textbf{Northern Cross instrument and pipeline parameters.}
 \label{app:nc_params}
-
 Table~\ref{tab:ncparams} lists the Northern Cross instrument parameters and SND pipeline configuration used for all numerical results in this paper unless stated otherwise.
 
 \begin{table}[htbp]
@@ -847,7 +736,72 @@ Binary thresholds                & $K_L = 4$, $K_I = 1$ \\
 \end{tabular}
 \end{table}
 
-\end{appendices}
+\noindent\textbf{Power budget.}
+Table~\ref{tab:powerXX} gives the full per-stage power breakdown for the Northern Cross multi-rate SND pipeline.
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{Estimated power budget for the SND multi-rate pipeline on the Northern Cross
+  instrument ($N_f{=}1024$, five scrunch bands), evaluated at $\theta{=}1.5\sigma$ using
+  30 NC filterbanks (mean $\pm$ std). Dynamic terms are measured; static and history-buffer
+  terms are modelled (Methods~\ref{sec:hardware}).
+  SND estimates use SpiNNaker~2 energy parameters ($E_\mathrm{spike} = 10$\,pJ,
+  $E_\mathrm{leak} = 0.2$\,pJ/neuron/timestep,
+  $E_\mathrm{SRAM} = 0.5$\,pJ/neuron/timestep~\cite{hoppner2024spinnaker});
+  the history-buffer term applies equally to Loihi~2.
+  Binary operating point: $K_L{=}4$, $K_I{=}1$.
+  GPU reference: Heimdall on RTX~6000~Ada, duty-cycle-adjusted \sout{$17.6 \pm 1.2$\,W}\new{$18.94$\,W}
+  ($81.0 \pm 2.2$\,W active-window draw, \sout{$28.4 \pm 2.7$}\new{$30.45$}\,s wall-clock, 30-file mean).}
+\label{tab:powerXX}
+\begin{tabular}{lrrrr}
+\toprule
+Stage & Float (mW) & Graded (mW) & Binary (mW) & GPU (mW) \\
+\midrule
+Encoder (dynamic)         &   0.011 & \sout{0.011}\new{0.004} &   0.011 & --- \\
+SND leaf L0 (dynamic)     &   0.230 & \sout{0.230}\new{0.010} &   0.000 & --- \\
+SND internal L1--L2 (dyn) &   4.487 & \sout{4.487}\new{0.020} &   0.015 & --- \\
+SND root L3 (dynamic)     &   0.146 & \sout{0.146}\new{0.003} &   0.007 & --- \\
+\midrule
+Total dynamic             &   4.875 & \sout{4.875}\new{0.037} &   0.033 & --- \\
+Leakage                   &   0.119 &   0.119 &   0.119 & --- \\
+State SRAM access         &   0.298 &   0.298 &   0.298 & --- \\
+\midrule
+History buffer (DRAM/SRAM) & \sout{6888.0}\new{243} & \sout{1722.2}\new{60.8} & \sout{2.18}\new{0.61} & --- \\
+\midrule
+\textbf{Grand total}      & \textbf{\sout{6893}\new{244}} & \textbf{\sout{1728}\new{61}} & \textbf{\sout{2.63}\new{1.75}} & \textbf{\sout{17600}\new{18940}} \\
+GPU / SND ratio           & \sout{${\approx}2.6\times$}\new{${\approx}78\times$} & \sout{${\approx}10\times$}\new{${\approx}309\times$} & \sout{${\approx}6692\times$}\new{${\approx}10{,}800\times$} & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\noindent\textbf{Neuromorphic hardware platform specifications.}
+Table~\ref{tab:platforms} summarises the key specifications of the two neuromorphic platforms
+considered in this work, drawn from the descriptions in Methods~\ref{sec:hardware}.
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{Key specifications of the neuromorphic hardware platforms used for pipeline mapping
+  in this work. Per-spike energy for Loihi~2 is from a sensor-fusion benchmark~\cite{isik2024loihi2};
+  no direct packet-energy equivalent to the SpiNNaker~2 measurement is available in the literature.}
+\label{tab:platforms}
+\begin{tabular}{lll}
+\toprule
+Specification & SpiNNaker~2 & Loihi~2 \\
+\midrule
+Fabrication process    & GF 22\,nm FD-SOI & Intel~4 (7\,nm EUV) \\
+Neurons per chip       & $\approx$152\,000 & $\approx$1\,000\,000 \\
+On-chip SRAM           & 19\,MB (shared pool) & $\approx$1\,MB (8\,KB per core, distributed) \\
+Minimum timestep       & 1\,ms (typical) & 1\,ms (typical) \\
+Spike payload          & 32-bit int or float32 & 32-bit integer only \\
+Per-spike energy       & $\approx$10\,pJ~\cite{hoppner2024spinnaker} & $\approx$10--12\,pJ~\cite{isik2024loihi2} \\
+Max synaptic delay     & Routing-schedule (no cap) & 63 timesteps \\
+Board / system         & 48 chips, $\approx$100\,W, $\approx$7.3\,M neur. & Hala Point: 1152 chips, 2.6\,kW, $>$1\,B neur. \\
+SND mode~C (float)     & ARM Cortex-M4F FPU (native) & Large-cap int32 (cap $= 2^{31}-1$) \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \bibliography{sn-bibliography}
 

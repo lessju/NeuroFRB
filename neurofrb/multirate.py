@@ -120,12 +120,14 @@ def snd_neuron_state_bytes(
 
     if graded_cap > 0:
         # Accumulator: sum of B graded inputs each ≤ cap; max = B × cap.
-        # Threshold constant = cap (a 4-bit value for cap ≤ 15).
+        # Threshold constant stored at cap's natural bit width.
+        # Use _bits_to_hw_bytes for the accumulator — it handles multi-byte fields
+        # correctly (e.g. cap=255, B=8 → acc_max=2040 → 11 bits → 2 bytes).
         acc_max = max_fanin * graded_cap                       # e.g. 120 for B=8, cap=15
-        acc_bits = _round_to_hw_bits(acc_max.bit_length())     # 120 → 7 bits → 8 bits
-        thr_bits = _round_to_hw_bits(graded_cap.bit_length())  # 15  → 4 bits → 4 bits
-        total_bits = acc_bits + thr_bits                       # 12 bits
-        return math.ceil(total_bits / 8)                       # 2 bytes
+        acc_bytes = _bits_to_hw_bytes(acc_max.bit_length())    # 7 → 1 B; 11 → 2 B
+        thr_bits  = _round_to_hw_bits(graded_cap.bit_length()) # 15 → 4 bits; 255 → 8 bits
+        thr_bytes = _bits_to_hw_bytes(thr_bits)                # 4 bits → 0.5 B; 8 bits → 1 B
+        return math.ceil(acc_bytes + thr_bytes)                # 2 B (cap≤15); 3 B (cap=255)
 
     # Float mode: float32 accumulator + float32 threshold = 8 bytes.
     return 8.0
@@ -525,6 +527,8 @@ class MultiRateOrchestrator:
         binary_noise_floor: float = 0.15,
         max_spike_occupancy: float = 0.0,
         min_boxcar_smearing_factor: float = 0.0,
+        max_boxcar_smearing_factor: float = 0.0,
+        min_pulse_width_samples: int = 0,
     ):
         self.instrument = instrument
         self.dm_min = float(dm_grid.min())
@@ -549,6 +553,8 @@ class MultiRateOrchestrator:
         self.binary_noise_floor = binary_noise_floor
         self.max_spike_occupancy = max_spike_occupancy
         self.min_boxcar_smearing_factor = min_boxcar_smearing_factor
+        self.max_boxcar_smearing_factor = max_boxcar_smearing_factor
+        self.min_pulse_width_samples = min_pulse_width_samples
 
         if scrunch_factors is None:
             bands_spec = auto_scrunch_bands(self.dm_max, instrument, min_pulse_width_ms)
@@ -874,8 +880,9 @@ class MultiRateOrchestrator:
         # then scale each comparison row from that baseline (approximate for rounding).
         neuron_b_32 = s["total_history_neuron_bytes"] * 32 // hist_bits
 
-        # Graded bit-width for the comparison row uses this orchestrator's cap.
-        _gcap = gcap if gcap > 0 else 15  # use 15 (4-bit) as default if cap unset
+        # Graded bit-width for the comparison row: use the actual cap if set,
+        # otherwise default to cap=255 (full 8-bit, as used in the paper).
+        _gcap = gcap if gcap > 0 else 255
         _graded_bits = _round_to_hw_bits(math.ceil(math.log2(_gcap + 1)))
         _graded_lbl  = f"B — graded  ({_graded_bits}-bit, cap={_gcap})"
 
@@ -920,13 +927,16 @@ class MultiRateOrchestrator:
             else:
                 bits = self._band_output_bits(idx)
             S = band.scrunch_factor
-            n_chan = band.instrument_native.n_chan
-            _, _, total_bytes = history_buffer_bytes(
-                band.snd_plan, n_chan, output_bits=bits, input_bits=1
-            )
+            rr = band.resource_report(output_bits=bits)
             dt_scrunched_ms = band.instrument_native.dt_ms * S
             power_tracker.record_dram_buffer(
-                f"History (S={S})", total_bytes, dt_scrunched_ms
+                f"History (S={S})",
+                rr["history_buffer_bytes"],
+                dt_scrunched_ms,
+                n_synapses=rr["snd_synapses"],
+                n_neurons=rr["snd_neurons"],
+                n_channels=rr["encoder_neurons"],
+                output_bits=bits,
             )
 
     # ------------------------------------------------------------------
@@ -1012,6 +1022,7 @@ class MultiRateOrchestrator:
                 noise_sigma=self.noise_sigma,
                 noise_floor=noise_floor,
                 min_smearing_factor=self.min_boxcar_smearing_factor,
+                max_smearing_factor=self.max_boxcar_smearing_factor,
             )
             del plane
 
@@ -1036,6 +1047,7 @@ class MultiRateOrchestrator:
                 mf, best_w, band.dm_grid, self.detection_threshold,
                 instr_s, chunk_offset_s, (valid_lo_s, valid_hi_s),
                 minimum_members=self.minimum_members,
+                min_pulse_width_samples=self.min_pulse_width_samples,
             )
             del mf, best_w
 
@@ -1186,8 +1198,8 @@ def process_filterbank_stream_multirate(
     orchestrator: MultiRateOrchestrator,
     chunk_samples: int | None = None,
     progress: bool = True,
-    zero_dm: bool = False,
     channel_flag_sigma: float = 5.0,
+    channel_flag_window: int = 8192,
     veto_window_ms: float = 100.0,
     veto_min_dm_span_pc: float = 500.0,
     zero_dm_threshold_sigma: float | None = None,
@@ -1201,13 +1213,17 @@ def process_filterbank_stream_multirate(
     orchestrator : MultiRateOrchestrator — pre-built orchestrator.
     chunk_samples : native chunk size; defaults to 8 × min_chunk_samples.
     progress : print per-chunk progress.
-    zero_dm : apply zero-DM subtraction before encoding.  Disabled by default
-        because it attenuates FRBs at DM < ~50 pc/cm³.
-    channel_flag_sigma : MAD threshold for channel flagging (0 to disable).
+    channel_flag_sigma : MAD threshold for windowed channel flagging (0 to disable).
+    channel_flag_window : sub-window size in samples for the MAD channel flagging
+        test.  Default 8192 (~1.1 s at NC).  Smaller values catch shorter-duration
+        RFI bursts; larger values reduce sensitivity to transients.
     veto_window_ms : time window for temporal coincidence veto (ms).
     veto_min_dm_span_pc : min DM span (max-min, pc/cm³) within the window to
         trigger veto.  500 pc/cm³ ≈ 17% of a 0–3000 range — catches full-band
         RFI while leaving FRB sidelobes (clustered within ~50 pc/cm³) alone.
+    zero_dm_threshold_sigma : if set, apply thresholded zero-DM subtraction before
+        encoding.  Only subtracts the excess above baseline + N × sigma, leaving
+        dispersed pulses essentially untouched.  Recommended value: 5.0.
 
     Returns list of Candidate objects with all times in native sample units.
     """
@@ -1236,8 +1252,9 @@ def process_filterbank_stream_multirate(
             break
 
         # Pre-dedispersion RFI mitigation (CPU, before encoding)
-        spec, _ = preprocess_filterbank(spec, zero_dm=zero_dm,
+        spec, _ = preprocess_filterbank(spec,
                                         channel_flag_sigma=channel_flag_sigma,
+                                        window_size=channel_flag_window,
                                         zero_dm_threshold_sigma=zero_dm_threshold_sigma,
                                         encoder_threshold=orchestrator.encoder_threshold,
                                         max_spike_occupancy=orchestrator.max_spike_occupancy)

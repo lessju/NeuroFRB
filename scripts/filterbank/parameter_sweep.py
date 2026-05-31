@@ -75,22 +75,18 @@ from neurofrb.cython.snd import run_snd
 # Hardcoded search grids
 # ---------------------------------------------------------------------------
 
-ENCODER_THRESHOLDS = [0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0]
+ENCODER_THRESHOLDS = [0.75, 1.0, 1.25, 1.5, 2.0]
 
 # (leaf_threshold, internal_threshold) pairs for binary mode (mode A) — uniform across all bands.
 LEAF_INT_PAIRS = [
     (1, 1),
     (1, 2),
     (1, 3),
-    (2, 1),
     (2, 2),
     (2, 3),
     (2, 4),
-    (3, 2),
     (3, 3),
     (3, 4),
-    (4, 1),   # paper's recommended operating point
-    (4, 2),
 ]
 
 
@@ -122,25 +118,36 @@ DETECTION_THRESHOLDS = [6.0, 7.0, 8.0, 9.0, 10.0]
 
 # Only swept in binary mode (modes B and C use noise_floor=0.0).
 # Fine granularity between 0.10 and 0.15 to locate the sensitivity/FP tradeoff cliff.
-BINARY_NOISE_FLOORS = [0.0, 0.10, 0.11, 0.12, 0.13, 0.14, 0.15, 0.20]
+BINARY_NOISE_FLOORS = [0.0, 0.10, 0.15, 0.20]
 
 # Zero-DM subtraction thresholds (sigma units).  None = disabled.
 # Applied during preprocessing before encoding; broadband RFI spikes above
 # this threshold are subtracted channel-by-channel before spike encoding.
 # Specifically targets correlated noise that causes false coincidences at all DMs.
-ZERO_DM_THRESHOLDS: list = [None, 3.0, 5.0]
+ZERO_DM_THRESHOLDS: list = [None, 5.0]
 
 # Per-channel spike occupancy threshold.  0.0 = disabled.
 # Channels whose z-scored firing rate exceeds this fraction are zeroed before
 # encoding.  Targets narrowband RFI sources that variance flagging misses.
 # Outer dimension: affects preprocessing → SND planes differ per value.
-SPIKE_OCCUPANCY_THRESHOLDS: list = [0.0, 0.20, 0.25]
+SPIKE_OCCUPANCY_THRESHOLDS: list = [0.0, 0.20]
 
 # Minimum boxcar width as a fraction of intra-channel smearing at each DM.
 # Eliminates implausibly narrow detections at high DM (a width-1 hit at
 # DM=2000 is unphysical; smearing alone spreads the pulse over ~14 samples).
 # Inner dimension: only affects matched filter, SND planes are reused.
-MIN_SMEARING_FACTORS: list = [0.0, 0.5, 1.0]
+MIN_SMEARING_FACTORS: list = [0.0]
+
+# Upper cap on boxcar width as a fraction of total band sweep at each DM.
+# Suppresses wide-boxcar RFI artifacts (512–2048 sample integrations) that
+# smearing_factor=0.1 would otherwise allow at high DMs.
+# 0.0 = disabled (default). Only effective when < BOXCAR_SMEARING.
+MAX_SMEARING_FACTORS: list = [0.0, 0.05]
+
+# Minimum pulse width (native samples) below which a CCL candidate is dropped.
+# Single-sample (width=1) candidates at DM<25 are broadband spikes unresolvable
+# as real FRBs; width=2 eliminates this class entirely with negligible TP loss.
+MIN_PULSE_WIDTH_SAMPLES: list[int] = [1, 2, 4]
 
 # Fixed pipeline parameters (match notebook defaults)
 CLUSTER_SIZE = 4
@@ -331,6 +338,8 @@ def _detect_on_planes(
     noise_floor: float,
     min_smearing_factor: float,
     chunk_sample_offset: int,
+    max_smearing_factor: float = 0.0,
+    min_pulse_width_samples: int = 0,
 ) -> list:
     """Run matched filter + CCL detection on cached SND planes."""
     all_candidates = []
@@ -346,6 +355,7 @@ def _detect_on_planes(
             noise_sigma=None,
             noise_floor=noise_floor,
             min_smearing_factor=min_smearing_factor,
+            max_smearing_factor=max_smearing_factor,
         )
 
         chunk_offset_s = chunk_sample_offset // S
@@ -354,6 +364,7 @@ def _detect_on_planes(
             mf, best_w, band.dm_grid, detection_threshold,
             instr_s, chunk_offset_s, (valid_lo_s, n_t_s),
             minimum_members=MINIMUM_MEMBERS,
+            min_pulse_width_samples=min_pulse_width_samples,
         )
         del mf, best_w
 
@@ -505,8 +516,8 @@ def _worker_task(task: dict) -> dict:
 
         spec, _ = preprocess_filterbank(
             spec,
-            zero_dm=False,
             channel_flag_sigma=task["channel_flag_sigma"],
+            window_size=task["channel_flag_window"],
             zero_dm_threshold_sigma=zero_dm_thr,
             encoder_threshold=enc_thr,
             max_spike_occupancy=max_occ,
@@ -519,13 +530,15 @@ def _worker_task(task: dict) -> dict:
             power_tracker,
         )
 
-        for det_thr, noise_floor, min_smear in inner_combos:
+        for det_thr, noise_floor, min_smear, min_pw, max_smear in inner_combos:
             cands = _detect_on_planes(
                 plane_data, orchestrator,
                 det_thr, noise_floor, min_smear,
                 sample_start,
+                max_smearing_factor=max_smear,
+                min_pulse_width_samples=min_pw,
             )
-            inner_candidates[(det_thr, noise_floor, min_smear)].extend(cands)
+            inner_candidates[(det_thr, noise_floor, min_smear, min_pw, max_smear)].extend(cands)
 
         del plane_data
         chunk_idx += 1
@@ -578,9 +591,10 @@ def _worker_task(task: dict) -> dict:
     band_dm_ranges       = task["band_dm_ranges"]
     results = []
 
-    for (det_thr, noise_floor, min_smear), candidates in inner_candidates.items():
+    for (det_thr, noise_floor, min_smear, min_pw, max_smear), candidates in inner_candidates.items():
         outer_inner_key = (f"{outer_key_prefix}_det{det_thr}"
-                           f"_floor{noise_floor}_msf{min_smear}")
+                           f"_floor{noise_floor}_msf{min_smear}"
+                           f"_mpw{min_pw}_mxsf{max_smear}")
 
         vetoed = temporal_coincidence_veto(
             candidates,
@@ -618,6 +632,8 @@ def _worker_task(task: dict) -> dict:
             "detection_threshold":    det_thr,
             "binary_noise_floor":     noise_floor,
             "min_smearing_factor":    min_smear,
+            "max_smearing_factor":    max_smear,
+            "min_pulse_width_samples": min_pw,
             "n_injections":  len(injections),
             "n_tp":          n_tp,
             "n_fp":          n_fp,
@@ -658,6 +674,8 @@ def _worker_task(task: dict) -> dict:
                 "detection_threshold":  det_thr,
                 "binary_noise_floor":   noise_floor,
                 "min_smearing_factor":  min_smear,
+                "max_smearing_factor":  max_smear,
+                "min_pulse_width_samples": min_pw,
             },
             "performance": {
                 "n_injections":   len(injections),
@@ -714,8 +732,8 @@ def _worker_task(task: dict) -> dict:
         # sample combo for progress display
         "sample_n_cands": len(inner_candidates.get(
             (DETECTION_THRESHOLDS[2],
-             BINARY_NOISE_FLOORS[4] if _is_binary_mode(leaf_thr, int_thr) else 0.0,
-             0.0),
+             BINARY_NOISE_FLOORS[2] if _is_binary_mode(leaf_thr, int_thr) else 0.0,
+             0.0, 1, 0.0),
             []
         )),
     }
@@ -737,6 +755,8 @@ def _build_csv_fields(band_scrunch_factors: list) -> list:
         "detection_threshold",
         "binary_noise_floor",
         "min_smearing_factor",
+        "max_smearing_factor",
+        "min_pulse_width_samples",
         "n_injections",
         "n_tp",
         "n_fp",
@@ -781,6 +801,10 @@ def main():
     parser.add_argument("--min-dm", type=float, default=MIN_DM)
     parser.add_argument("--max-dm", type=float, default=MAX_DM)
     parser.add_argument("--channel-flag-sigma", type=float, default=5.0)
+    parser.add_argument("--channel-flag-window", type=int, default=8192,
+                        metavar="N",
+                        help="Sub-window size in samples for windowed channel flagging "
+                             "(default 8192).")
     parser.add_argument("--zero-dm", action="store_true")
     parser.add_argument("--zero-dm-threshold", type=float, default=None)
     parser.add_argument("--veto-window-ms", type=float, default=100.0)
@@ -926,17 +950,21 @@ def main():
     ]
     outer_combos = binary_combos + mixed_combos + graded_combos + float_combos
 
-    # Inner combos — 3-tuple: (det_thr, noise_floor, min_smear)
+    # Inner combos — 5-tuple: (det_thr, noise_floor, min_smear, min_pulse_width, max_smear)
     binary_inner = [
-        (det_thr, noise_floor, min_smear)
+        (det_thr, noise_floor, min_smear, min_pw, max_smear)
         for det_thr in DETECTION_THRESHOLDS
         for noise_floor in BINARY_NOISE_FLOORS
         for min_smear in MIN_SMEARING_FACTORS
+        for min_pw in MIN_PULSE_WIDTH_SAMPLES
+        for max_smear in MAX_SMEARING_FACTORS
     ]
     non_binary_inner = [
-        (det_thr, 0.0, min_smear)
+        (det_thr, 0.0, min_smear, min_pw, max_smear)
         for det_thr in DETECTION_THRESHOLDS
         for min_smear in MIN_SMEARING_FACTORS
+        for min_pw in MIN_PULSE_WIDTH_SAMPLES
+        for max_smear in MAX_SMEARING_FACTORS
     ]
 
     n_binary_outer = len(binary_combos) + len(mixed_combos)
@@ -948,9 +976,11 @@ def main():
           f"× {len(ZERO_DM_THRESHOLDS)} zero-DM × {len(SPIKE_OCCUPANCY_THRESHOLDS)} occupancy")
     print(f"  Binary inner: {len(binary_inner)}  "
           f"(det={DETECTION_THRESHOLDS}, floor={BINARY_NOISE_FLOORS}, "
-          f"msf={MIN_SMEARING_FACTORS})")
+          f"msf={MIN_SMEARING_FACTORS}, mpw={MIN_PULSE_WIDTH_SAMPLES}, "
+          f"mxsf={MAX_SMEARING_FACTORS})")
     print(f"  Graded/float inner: {len(non_binary_inner)}  "
-          f"(det={DETECTION_THRESHOLDS}, msf={MIN_SMEARING_FACTORS})")
+          f"(det={DETECTION_THRESHOLDS}, msf={MIN_SMEARING_FACTORS}, "
+          f"mpw={MIN_PULSE_WIDTH_SAMPLES}, mxsf={MAX_SMEARING_FACTORS})")
     print(f"  Total combinations: {n_total}")
 
     # ------------------------------------------------------------------
@@ -992,8 +1022,10 @@ def main():
             leaf_thr, int_thr, graded_cap, binary_inner, non_binary_inner
         )
         pending_inner = [
-            (det_thr, nf, msf) for det_thr, nf, msf in inner_combos
-            if f"{outer_key_prefix}_det{det_thr}_floor{nf}_msf{msf}" not in completed
+            (det_thr, nf, msf, mpw, mxsf)
+            for det_thr, nf, msf, mpw, mxsf in inner_combos
+            if f"{outer_key_prefix}_det{det_thr}_floor{nf}_msf{msf}_mpw{mpw}_mxsf{mxsf}"
+            not in completed
         ]
         if not pending_inner:
             continue
@@ -1011,6 +1043,7 @@ def main():
             "input_fil":    args.input_fil,
             "chunk_samples":        chunk_samples,
             "channel_flag_sigma":   args.channel_flag_sigma,
+            "channel_flag_window":  args.channel_flag_window,
             "veto_window_ms":       args.veto_window_ms,
             "veto_min_dm_span":     args.veto_min_dm_span,
             "verbose":              args.verbose,

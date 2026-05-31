@@ -11,7 +11,6 @@ import pytest
 from neurofrb import (
     Instrument,
     make_filterbank,
-    inject_frb,
     delta_encode,
     direct_dedisperse,
     heimdall_dm_grid,
@@ -229,18 +228,27 @@ def test_flag_high_occupancy_disabled_at_zero():
 
 
 def test_preprocess_filterbank_occupancy_flags_low_variance_rfi():
-    """Occupancy filter catches a low-variance bursty channel that MAD misses."""
+    """Occupancy filter catches a bursty channel that variance flagging misses.
+
+    Channel 10 is bimodal: 30% of samples at A = 1/sqrt(0.21), 70% at 0.
+    This gives var = 0.21 * A² = 1.0 (same as Gaussian neighbours — passes
+    windowed MAD test in both directions) but z-score of A = 0.7/sqrt(0.21)
+    ≈ 1.53 > 1.5, so firing rate = 30% > max_occupancy=0.20.
+    """
+    import math
     rng = np.random.default_rng(2)
     spec = rng.standard_normal((64, 1000)).astype(np.float32)
+    A = float(1.0 / math.sqrt(0.21))   # var = 0.21 * A² = 1.0
     spec[10] = 0.0
-    spec[10, :300] = 1.0  # var = 0.21, below typical 1.0 — MAD won't flag it
+    spec[10, :300] = A                 # z-score of A ≈ 1.53 > enc_thr=1.5
 
-    from neurofrb.rfi import flag_channels
-    assert not flag_channels(spec, threshold_sigma=5.0)[10], "Precondition: MAD must not flag ch10"
+    from neurofrb.rfi import flag_channels_windowed
+    win_mask = flag_channels_windowed(spec, window_size=1000, threshold_sigma=5.0)
+    assert not win_mask[10].any(), "Precondition: windowed MAD must not flag ch10"
 
-    _, mask_with = preprocess_filterbank(spec, zero_dm=False,
+    _, mask_with = preprocess_filterbank(spec,
                                           encoder_threshold=1.5, max_spike_occupancy=0.20)
-    _, mask_without = preprocess_filterbank(spec, zero_dm=False,
+    _, mask_without = preprocess_filterbank(spec,
                                              encoder_threshold=1.5, max_spike_occupancy=0.0)
     assert mask_with[10].all(),  "Channel 10 should be flagged by occupancy filter"
     assert not mask_without[10].any(), "Channel 10 must pass when occupancy is disabled"

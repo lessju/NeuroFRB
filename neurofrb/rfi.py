@@ -128,27 +128,6 @@ def thresholded_zero_dm_filter(
     return spec - excess[np.newaxis, :]
 
 
-def zero_dm_filter(spec: np.ndarray) -> np.ndarray:
-    """Subtract the mean across all channels at each time sample.
-
-    This removes any signal that is simultaneously present in all channels
-    (DM = 0), which is the signature of broadband impulsive RFI.  A real
-    dispersed pulse at DM > 0 is affected only at the time samples where it
-    overlaps with other channels' copies of itself, so the effect on true
-    FRBs is negligible for DM >> 0.
-
-    Parameters
-    ----------
-    spec : (n_chan, n_t) array
-
-    Returns
-    -------
-    (n_chan, n_t) array with the DM-0 component removed (copy, input unchanged).
-    """
-    out = spec - spec.mean(axis=0, keepdims=True)
-    return out
-
-
 def flag_high_occupancy_channels(
     spec: np.ndarray,
     encoder_threshold: float,
@@ -180,46 +159,40 @@ def flag_high_occupancy_channels(
 
 def preprocess_filterbank(
     spec: np.ndarray,
-    zero_dm: bool = True,
     channel_flag_sigma: float = 5.0,
-    window_size: int = 0,
+    window_size: int = 8192,
     zero_dm_threshold_sigma: float | None = None,
     encoder_threshold: float = 0.0,
     max_spike_occupancy: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Apply channel flagging and zero-DM subtraction to a filterbank chunk.
+    """Apply channel flagging and optional thresholded zero-DM subtraction.
 
     Intended to run on CPU immediately after reading each chunk, before the
     data reaches the encoder / neuromorphic chip.
 
     Order of operations
     -------------------
-    1. Flag persistently bad channels over the full chunk (high-variance outliers);
-       replace them with the per-time mean of surviving channels.
+    1. Flag bad channels using windowed MAD variance test (flag_channels_windowed).
+       Channels/windows whose variance is an outlier are replaced with the per-time
+       mean of surviving channels in that window.  Using fixed-size sub-windows makes
+       the test independent of chunk size — transient bursts that would not dominate
+       the global variance are still caught in their own window.
     1b. If max_spike_occupancy > 0 and encoder_threshold > 0, flag channels whose
-       per-sample firing rate (fraction of samples exceeding encoder_threshold in
-       z-score) exceeds max_spike_occupancy.  Targets narrowband RFI that is not
-       a variance outlier but fires excessively after thresholding.
-    2. If window_size > 0, flag (channel, sub-window) pairs that are outliers
-       within each sub-window — catching short-duration RFI and saturation events
-       that are invisible to the global variance test.  Replace flagged cells with
-       the per-time mean of clean channels in that sub-window.
-    3. Optionally apply zero-DM mitigation after channel masking:
-       - zero_dm=True, zero_dm_threshold_sigma=None : full zero-DM subtraction
-         (unconditionally removes mean-across-channels at every sample).
-       - zero_dm=True, zero_dm_threshold_sigma=N   : thresholded zero-DM —
-         only subtracts the excess above baseline + N × sigma, leaving quiescent
-         samples and wide dispersed FRBs essentially untouched.
+       per-sample firing rate exceeds max_spike_occupancy.  Targets narrowband RFI
+       that is not a variance outlier but fires excessively after thresholding.
+    2. If zero_dm_threshold_sigma is set, apply thresholded zero-DM subtraction:
+       only subtracts the excess above baseline + N × sigma, leaving quiescent
+       samples and wide dispersed FRBs essentially untouched.
 
     Parameters
     ----------
     spec : (n_chan, n_t) float array — raw filterbank chunk.
-    zero_dm : apply zero-DM mitigation after channel masking.
     channel_flag_sigma : MAD threshold for channel flagging (0 to disable).
-    window_size : sub-window length in samples for windowed flagging.  0 (default)
-        skips windowed flagging; the whole-chunk test still runs.
-    zero_dm_threshold_sigma : when set (and zero_dm=True), use the thresholded
-        variant instead of full subtraction.  Recommended value: 3.0.
+    window_size : sub-window length in samples for the windowed MAD test.
+        Default 8192 samples (~1.1 s at NC dt=0.138 ms).  Smaller values catch
+        shorter-duration RFI bursts; larger values approach the whole-chunk test.
+    zero_dm_threshold_sigma : if set, apply thresholded zero-DM subtraction at
+        this sigma level.  None (default) disables it.  Recommended: 5.0.
     encoder_threshold : delta-encoder threshold in sigma units.  Required for
         occupancy flagging; ignored if max_spike_occupancy == 0.
     max_spike_occupancy : maximum allowed per-channel firing rate in [0, 1].
@@ -233,47 +206,36 @@ def preprocess_filterbank(
     clean = spec.copy()
     n_chan, n_t = spec.shape
 
-    # Step 1: whole-chunk channel flagging; replace flagged channels with
-    # the per-time mean of surviving channels.
-    bad_1d = np.zeros(n_chan, dtype=bool)
+    # Step 1: windowed channel flagging — chunk-size-independent
+    bad_mask = np.zeros((n_chan, n_t), dtype=bool)
+    bad_1d   = np.zeros(n_chan, dtype=bool)
     if channel_flag_sigma > 0:
-        bad_1d = flag_channels(clean, threshold_sigma=channel_flag_sigma)
+        win_mask = flag_channels_windowed(clean, window_size,
+                                          threshold_sigma=channel_flag_sigma)
+        bad_1d = win_mask.any(axis=1)
         if bad_1d.any():
-            good_mean = clean[~bad_1d].mean(axis=0)
-            clean[bad_1d] = good_mean
+            for t0 in range(0, n_t, window_size):
+                t1 = min(t0 + window_size, n_t)
+                bad_in_win  = win_mask[:, t0:t1].any(axis=1)
+                good_in_win = ~bad_in_win
+                if bad_in_win.any():
+                    clean[bad_in_win, t0:t1] = (
+                        clean[good_in_win, t0:t1].mean(axis=0)
+                        if good_in_win.any() else 0.0
+                    )
+        bad_mask = win_mask
 
-    bad_mask = np.broadcast_to(bad_1d[:, np.newaxis], (n_chan, n_t)).copy()
-
-    # Step 1b: occupancy flagging — channels firing too frequently at enc threshold
+    # Step 1b: occupancy flagging
     if max_spike_occupancy > 0.0 and encoder_threshold > 0.0:
         occ_bad = flag_high_occupancy_channels(clean, encoder_threshold, max_spike_occupancy)
-        occ_bad &= ~bad_1d  # don't re-flag channels already masked in step 1
+        occ_bad &= ~bad_1d
         if occ_bad.any():
             good_clean = ~bad_1d & ~occ_bad
             clean[occ_bad] = clean[good_clean].mean(axis=0) if good_clean.any() else 0.0
-        bad_1d |= occ_bad
         bad_mask |= occ_bad[:, np.newaxis]
 
-    # Step 2: windowed flagging for transient RFI / saturation
-    if window_size > 0 and channel_flag_sigma > 0:
-        win_mask = flag_channels_windowed(clean, window_size,
-                                          threshold_sigma=channel_flag_sigma)
-        for t0 in range(0, n_t, window_size):
-            t1 = min(t0 + window_size, n_t)
-            bad_in_win = win_mask[:, t0:t1].any(axis=1)  # (n_chan,)
-            good_in_win = ~bad_in_win
-            if good_in_win.any():
-                good_mean = clean[good_in_win, t0:t1].mean(axis=0)
-            else:
-                good_mean = 0.0
-            clean[bad_in_win, t0:t1] = good_mean
-        bad_mask |= win_mask
-
-    # Step 3: zero-DM mitigation (runs after channel masking)
-    if zero_dm:
-        if zero_dm_threshold_sigma is not None:
-            clean = thresholded_zero_dm_filter(clean, threshold_sigma=zero_dm_threshold_sigma)
-        else:
-            clean = zero_dm_filter(clean)
+    # Step 2: thresholded zero-DM subtraction
+    if zero_dm_threshold_sigma is not None:
+        clean = thresholded_zero_dm_filter(clean, threshold_sigma=zero_dm_threshold_sigma)
 
     return clean, bad_mask

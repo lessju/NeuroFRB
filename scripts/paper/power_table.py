@@ -2,239 +2,409 @@
 """§4 — Power table (tab:powerXX).
 
 Estimates on-chip neuromorphic power consumption for the NC pipeline in
-binary and float modes, using the power model from Methods:
+binary, graded, and float modes, using the power model from Methods:
 
     P_dyn  = N × r × f_S × E_spike          (dynamic, fire-rate-dependent)
+             NOTE: lower bound — fan-out correction ×B/2 ≈ ×4 for internal
+             SND nodes (each spike is multicast to B/2 parent fan-in slots).
     P_stat = N × f_S × (E_leak + E_SRAM)    (static, per neuron/timestep)
-    P_hist = W_buf × f_S × E_mem             (history ring-buffer access)
+    P_hist = A × f_S × E_mem                (history ring-buffer access)
 
-Energy constants (SpiNNaker 2):
+    where A = total ring-buffer accesses per timestep
+            = (SND reads: snd_internal_synapses + snd_leaf_synapses)
+            + (writes: snd_neurons + encoder_channels)
+    Each synapse = 1 ring-buffer read; each neuron = 1 ring-buffer write.
+    This is the AGGREGATE bandwidth across all neurons simultaneously.
+
+Memory energy constants (SpiNNaker 2, hoppner2024spinnaker):
     E_spike = 10 pJ / synaptic event
     E_leak  = 0.2 pJ / neuron / timestep
     E_SRAM  = 0.5 pJ / neuron / timestep
-    E_mem   = 25 pJ / 16-bit word (on-chip SRAM)
-    On-chip SRAM capacity = 19 MB
+    E_mem   = 0.25 pJ / 16-bit word (on-chip SRAM, if buffer ≤ 19 MB)
+            = 25 pJ / 16-bit word (off-chip LPDDR4 DRAM, if buffer > 19 MB)
+            (literature range: SRAM 0.5–2 pJ; DRAM sequential 1–5 pJ,
+             random access 10–30 pJ; 25 pJ is conservative / random-access)
+
+    SpiNNaker 2 LPDDR4 peak bandwidth: 25.6 GB/s
+    (4 × 16-bit channels @ 3200 MT/s, Hoppner et al. 2021)
+    If required aggregate bandwidth > 25.6 GB/s, the chip CANNOT sustain
+    the algorithm at 1× real-time and the power numbers are invalid.
+
+    On-chip SRAM capacity = 19 MB  (SpiNNaker 2: 152 × 128 KB)
 
 GPU baseline (measured RTX 6000 Ada running Heimdall, 130 s file):
     Processing time:  30.45 s  (speedup 4.27×)
     Average GPU draw: 80.84 W
-    Duty-cycle-adjusted real-time power: 80.84 / 4.27 = ~18.9 W  (≈ 20.6 W in paper)
+    Duty-cycle-adjusted real-time power: 18.94 W
 
-Fills: tab:powerXX · abstract [N×] · Results [X] mW, [Y] mW, [Z] mW, [N]×, [X'] mW, [N']×
+Fills: tab:powerXX · abstract [N×] · Results [X] mW, [Y] mW, [Z] mW, [N]×
 
 Usage:
+  # Theoretical fire rates (no sweep data):
   python scripts/paper/power_table.py
+
+  # Empirical fire rates from sweep CSV (updates binary dynamic power):
+  python scripts/paper/power_table.py --sweep-csv param_test.csv \\
+      --binary-enc-thr 1.0 --binary-leaf 2 --binary-int 3
 """
 
-import sys, os
+import argparse, sys, os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 import numpy as np
-from neurofrb import (
-    Instrument,
-    heimdall_dm_grid,
-    MultiRateOrchestrator,
-    PowerModel,
-    GpuReference,
-)
+from scipy.stats import norm as _norm, binom as _binom
+
+from neurofrb import Instrument, MultiRateOrchestrator, PowerModel, GpuReference
+from neurofrb.instrument import heimdall_dm_grid
 from neurofrb.multirate import history_buffer_bytes
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Instrument and pipeline configs
-# ─────────────────────────────────────────────────────────────────────────────
+# ---------------------------------------------------------------------------
+# Physical constraint: SpiNNaker 2 LPDDR4 peak bandwidth
+# ---------------------------------------------------------------------------
+SPINNAKER2_LPDDR4_BW_GBS = 25.6  # GB/s  (4 × 16-bit @ 3200 MT/s)
 
-NC = Instrument(n_chan=1024, dt_ms=0.138)
+# ---------------------------------------------------------------------------
+# Instrument
+# ---------------------------------------------------------------------------
+
+NC = Instrument(n_chan=1024, bw_mhz=16, f_centre_mhz=408, dt_ms=0.13824)
 DM_MIN, DM_MAX = 10.0, 3000.0
-dm_grid = heimdall_dm_grid(DM_MAX, NC, min_dm=DM_MIN)
+dm_grid = heimdall_dm_grid(min_dm=DM_MIN, max_dm=DM_MAX, instrument=NC)
 
-# Binary mode: θ=1.5σ encoder, K_I=3, K_L=1
-# Graded mode: θ=1.5σ encoder, cap=15, no thresholds
-# Float mode:  θ=1.5σ encoder, no thresholds, no cap
+# ---------------------------------------------------------------------------
+# Operating-point configuration
+# ---------------------------------------------------------------------------
+# BINARY: update leaf/int after the parameter sweep identifies the best config.
+# Current best candidate from single-beam analysis: enc=1.0σ, leaf=2, int=3.
+BINARY_ENC_THR  = 1.0   # σ  — update from sweep CSV
+BINARY_LEAF_THR = 2     # K_L  — update from sweep CSV
+BINARY_INT_THR  = 3     # K_I  — update from sweep CSV
 
-def build(mode: str) -> MultiRateOrchestrator:
-    # graded uses θ=2.5σ to keep the root below cap=15 for noise inputs
-    thr = 2.5 if mode == "graded" else 1.5
-    common = dict(instrument=NC, dm_grid=dm_grid, cluster_size=4, branching_factor=8,
-                  encode_mode="delta", encoder_threshold=thr)
-    if mode == "binary":
-        return MultiRateOrchestrator(**common, leaf_threshold=1, internal_threshold=3)
-    if mode == "graded":
-        return MultiRateOrchestrator(**common, graded_cap=15)
-    return MultiRateOrchestrator(**common)
+# GRADED: cap=255 (full unsigned 8-bit) as used throughout the paper.
+GRADED_ENC_THR  = 2.5   # σ  — keeps root mean well below cap=255
+GRADED_CAP      = 255
 
-# Empirical fire rate from fire_rate_table.py at θ=1.5σ
-# Theory: p = 1 - Φ(1.5) ≈ 0.0668
-from scipy.stats import norm as _norm
-FIRE_RATE = 1.0 - _norm.cdf(1.5)
+# FLOAT: no thresholding.
+FLOAT_ENC_THR   = 1.5   # σ
 
-# For binary-mode tree root: fire rate is much lower due to cascade suppression
-# Use the cascade model: p_root ≈ P(Bin(8, p_level) ≥ K_I)^4
-from scipy.stats import binom as _binom
-def _cascade(p0, K_I, C=4, B=8, n_levels=4):
-    p = p0
-    for ell in range(n_levels):
-        fanin = C if ell == 0 else B
+# ---------------------------------------------------------------------------
+# Fire-rate model
+# ---------------------------------------------------------------------------
+
+def _cascade_fire_rate(p_encoder: float, K_L: int, K_I: int,
+                       C: int = 4, B: int = 8, n_levels: int = 4) -> tuple[float, float]:
+    """Cascade fire rate through the SND tree.
+
+    Level 0 (leaf clusters) uses K_L threshold on C inputs.
+    Levels 1+ (internal nodes) use K_I threshold on B inputs.
+    NC has n_levels=4 (1 leaf + 3 internal, root fan-in = B_root = 4).
+
+    Returns (p_leaf, p_root).
+    """
+    p = p_encoder
+    p_leaf = 1.0 - _binom.cdf(K_L - 1, C, p)   # after leaf threshold
+    p = p_leaf
+    for ell in range(1, n_levels):
+        fanin = B if ell < n_levels - 1 else 4   # root fan-in = 4 for NC (1024/4/8/8=4)
         p = 1.0 - _binom.cdf(K_I - 1, fanin, p)
-    return p
+    return p_leaf, p
 
-FIRE_RATE_BINARY_LEAF = FIRE_RATE          # encoder/leaf output
-FIRE_RATE_BINARY_ROOT = _cascade(FIRE_RATE, K_I=3)
 
-# Graded mode uses θ=2.5σ to avoid root saturation (E[root]<cap requires θ≥2.25σ).
-FIRE_RATE_GRADED = 1.0 - _norm.cdf(2.5)   # p ≈ 0.0062 at θ=2.5σ
+def _theoretical_rates(mode: str, enc_thr: float, leaf_thr: int,
+                       int_thr: int) -> dict[str, float]:
+    """Theoretical fire rates at each pipeline stage."""
+    p_enc = 1.0 - _norm.cdf(enc_thr)
+    if mode == "binary":
+        p_leaf, p_root = _cascade_fire_rate(p_enc, leaf_thr, int_thr)
+        return {"encoder": p_enc, "leaf": p_leaf, "internal": p_root, "root": p_root}
+    return {"encoder": p_enc, "leaf": p_enc, "internal": p_enc, "root": p_enc}
+
+
+def _empirical_rates_from_sweep(csv_path: str, enc_thr: float, leaf_thr: int,
+                                int_thr: int) -> dict[str, float] | None:
+    """Read empirical fire rates for a specific outer config from the sweep CSV."""
+    try:
+        import pandas as pd
+        df = pd.read_csv(csv_path, on_bad_lines="skip")
+        mask = (
+            (df["encoder_threshold"].round(3) == round(enc_thr, 3)) &
+            (df["leaf_threshold"]   == leaf_thr) &
+            (df["internal_threshold"] == int_thr) &
+            (df["graded_cap"].astype(str) == "0")
+        )
+        rows = df[mask]
+        if rows.empty:
+            return None
+        row = rows.iloc[0]
+        return {
+            "encoder":  float(row["encoder_fire_rate"]),
+            "leaf":     float(row["snd_l0_fire_rate_mean"]),
+            "internal": float(row["snd_l0_fire_rate_mean"]),
+            "root":     float(row["snd_root_fire_rate"]),
+        }
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Power computation
+# ---------------------------------------------------------------------------
 
 model = PowerModel.spinnaker2()
-gpu = GpuReference.heimdall_rtx6000ada_130s()
+gpu   = GpuReference.heimdall_rtx6000ada_130s()
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Compute power per mode
-# ─────────────────────────────────────────────────────────────────────────────
 
-def compute_power_breakdown(mode: str) -> dict:
-    orch = build(mode)
-    s = orch.resource_summary()
-
-    N_enc  = s["total_encoder_neurons"]
-    N_snd  = s["total_snd_neurons"]
-    N_tot  = N_enc + N_snd
-    n_bands = len(orch.bands)
-
-    hist_bits = s["history_output_bits"]
-    total_hist_b = s["total_history_buffer_bytes"]
-    fits_sram = total_hist_b <= model.on_chip_sram_bytes
-    hist_pj = model.history_sram_pj_per_word if fits_sram else model.history_dram_pj_per_word
-    mem_label = "SRAM" if fits_sram else "DRAM"
-
-    # Fire rate: use encoder fire rate for encoder neurons;
-    # for tree neurons, approximate by leaf fire rate (conservative).
+def build_orchestrator(mode: str) -> MultiRateOrchestrator:
+    common = dict(instrument=NC, dm_grid=dm_grid, cluster_size=4, branching_factor=8,
+                  encode_mode="delta")
     if mode == "binary":
-        r_enc = FIRE_RATE_BINARY_LEAF
-        r_snd = FIRE_RATE_BINARY_LEAF   # conservative (tree rate is lower at root)
-    elif mode == "graded":
-        r_enc = FIRE_RATE_GRADED
-        r_snd = FIRE_RATE_GRADED        # graded: almost every node outputs nonzero
-    else:
-        r_enc = FIRE_RATE
-        r_snd = FIRE_RATE
+        return MultiRateOrchestrator(
+            **common, encoder_threshold=BINARY_ENC_THR,
+            leaf_threshold=BINARY_LEAF_THR, internal_threshold=BINARY_INT_THR,
+        )
+    if mode == "graded":
+        return MultiRateOrchestrator(
+            **common, encoder_threshold=GRADED_ENC_THR, graded_cap=GRADED_CAP,
+        )
+    return MultiRateOrchestrator(**common, encoder_threshold=FLOAT_ENC_THR)
 
-    # Compute per-band contributions
-    P_dyn_mw  = 0.0
-    P_stat_mw = 0.0
-    P_hist_mw = 0.0
 
-    for band in orch.bands:
-        S = band.scrunch_factor
-        f_S = 1000.0 / (NC.dt_ms * S)   # Hz (scrunched timestep rate)
-        dt_s = NC.dt_ms * S / 1000.0
+def compute_power(mode: str, rates: dict[str, float]) -> dict:
+    """
+    Compute power for a given mode.
 
-        n_enc = band.encoder_neuron_count()
-        band_plan_report = band.snd_plan.report_plan()
-        n_snd_band = band_plan_report["total_neurons"]
+    Memory access model
+    -------------------
+    The ring-buffer power is proportional to the AGGREGATE number of
+    read + write accesses per timestep across all neurons, NOT the total
+    buffer size.  Each synapse = 1 ring-buffer read; each neuron = 1 write.
 
-        # Dynamic power
-        P_dyn_mw  += (n_enc * r_enc + n_snd_band * r_snd) * f_S * model.energy_spike_pj * 1e-9
+    Bandwidth check
+    ---------------
+    The aggregate access rate sets a hard bandwidth requirement.  If this
+    exceeds the LPDDR4 bus bandwidth, the chip cannot sustain real-time
+    processing, and the power figures are physically infeasible.
+    """
+    orch = build_orchestrator(mode)
+    s    = orch.resource_summary()
 
-        # Static power (leak + SRAM state access)
+    hist_bits    = s["history_output_bits"]
+    total_hist_b = s["total_history_buffer_bytes"]
+    fits_sram    = total_hist_b <= model.on_chip_sram_bytes
+    hist_pj      = model.history_sram_pj_per_word if fits_sram else model.history_dram_pj_per_word
+    mem_label    = "SRAM" if fits_sram else "DRAM"
+
+    # Physical bytes per ring-buffer value (minimum 1 byte for sub-byte types)
+    access_bytes = max(1, hist_bits // 8)
+
+    P_dyn_mw = P_stat_mw = P_hist_mw = 0.0
+    required_bw_bytes_per_s = 0.0  # aggregate ring-buffer bandwidth
+
+    band_reports = s["bands"]
+    for band, brep in zip(orch.bands, band_reports):
+        S   = band.scrunch_factor
+        f_S = 1000.0 / (NC.dt_ms * S)
         static_pj = model.leakage_pj_per_neuron_per_ts + model.state_sram_pj_per_neuron_per_ts
-        P_stat_mw += (n_enc + n_snd_band) * f_S * static_pj * 1e-9
 
-        # History buffer power
-        _, _, band_hist_b = history_buffer_bytes(band.snd_plan, NC.n_chan,
-                                                  output_bits=hist_bits, input_bits=1)
-        words = band_hist_b // 2   # 16-bit words
-        P_hist_mw += words * f_S * hist_pj * 1e-9
+        n_enc  = brep["encoder_neurons"]      # = NC.n_chan (one encoder per channel)
+        n_snd  = brep["snd_neurons"]
+        n_syn  = brep["snd_synapses"]         # leaf + internal (one ring-buffer read each)
 
-    P_total_mw = P_dyn_mw + P_stat_mw + P_hist_mw
+        # Dynamic: encoder uses encoder rate; SND uses leaf rate (conservative).
+        P_dyn_mw  += (n_enc * rates["encoder"] + n_snd * rates["leaf"]) * f_S * model.energy_spike_pj * 1e-9
+        P_stat_mw += (n_enc + n_snd) * f_S * static_pj * 1e-9
+
+        # ── Ring-buffer memory (corrected access-count model) ──────────────────
+        # Reads per timestep  = n_syn  (one per synapse: reads a historical value)
+        # Writes per timestep = n_snd + n_enc  (each neuron writes its current output)
+        # Total accesses per timestep in units of hist_pj (pJ/16-bit word):
+        #   = (n_syn + n_snd + n_enc) × (access_bytes / 2)
+        # The access_bytes/2 factor converts from the physical byte width of one
+        # value to the number of 16-bit words (the pricing unit in PowerModel).
+        accesses_per_ts = n_syn + n_snd + n_enc
+        words_per_ts    = accesses_per_ts * access_bytes / 2.0   # 16-bit word equivalents
+        P_hist_mw      += words_per_ts * f_S * hist_pj * 1e-9
+
+        # Aggregate bandwidth in bytes/s (hard physical constraint)
+        required_bw_bytes_per_s += accesses_per_ts * access_bytes * f_S
+
+    required_bw_gbs   = required_bw_bytes_per_s / 1e9
+    available_bw_gbs  = SPINNAKER2_LPDDR4_BW_GBS if not fits_sram else float("inf")
+    realtime_fraction = min(1.0, available_bw_gbs / required_bw_gbs) if required_bw_gbs > 0 else 1.0
+
+    # Note on old model for comparison
+    P_hist_old_mw = sum(
+        (history_buffer_bytes(band.snd_plan, NC.n_chan, output_bits=hist_bits, input_bits=1)[2] // 2)
+        * (1000.0 / (NC.dt_ms * band.scrunch_factor))
+        * hist_pj * 1e-9
+        for band in orch.bands
+    )
 
     return dict(
         mode=mode,
-        N_enc=N_enc,
-        N_snd=N_snd,
-        N_tot=N_tot,
-        n_bands=n_bands,
-        fire_rate_enc=r_enc,
-        fire_rate_snd=r_snd,
+        N_enc=s["total_encoder_neurons"],
+        N_snd=s["total_snd_neurons"],
+        fire_rate_enc=rates["encoder"],
+        fire_rate_leaf=rates["leaf"],
+        fire_rate_root=rates["root"],
         total_hist_mb=total_hist_b / (1 << 20),
+        hist_bits=hist_bits,
         hist_fits_sram=fits_sram,
         mem_label=mem_label,
+        hist_pj=hist_pj,
         P_dyn_mw=P_dyn_mw,
         P_stat_mw=P_stat_mw,
         P_hist_mw=P_hist_mw,
-        P_total_mw=P_total_mw,
+        P_hist_old_mw=P_hist_old_mw,
+        P_total_mw=P_dyn_mw + P_stat_mw + P_hist_mw,
+        required_bw_gbs=required_bw_gbs,
+        available_bw_gbs=available_bw_gbs,
+        realtime_fraction=realtime_fraction,
+        bw_feasible=(realtime_fraction >= 1.0),
     )
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Print report
-# ─────────────────────────────────────────────────────────────────────────────
 
-print("=" * 72)
-print("§4  NC pipeline power table  (SpiNNaker 2 operating point)")
-print("=" * 72)
-print(f"  Model: {model}")
-print(f"  GPU reference: {gpu.label}")
-print(f"    File {gpu.file_duration_s:.0f} s | Runtime {gpu.runtime_s:.2f} s | "
-      f"Avg {gpu.avg_power_w:.1f} W | Duty-cycle real-time: {gpu.realtime_power_w:.2f} W")
-print()
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
 
-results = {}
-for mode in ("float", "graded", "binary"):
-    r = compute_power_breakdown(mode)
-    results[mode] = r
+def main():
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--sweep-csv", default=None,
+                        help="Sweep CSV to read empirical binary fire rates from.")
+    parser.add_argument("--binary-enc-thr", type=float, default=BINARY_ENC_THR)
+    parser.add_argument("--binary-leaf",    type=int,   default=BINARY_LEAF_THR)
+    parser.add_argument("--binary-int",     type=int,   default=BINARY_INT_THR)
+    args = parser.parse_args()
 
-    print(f"── Mode: {mode.upper()} ──")
-    print(f"  Neurons: {r['N_enc']:,} encoder + {r['N_snd']:,} SND = {r['N_tot']:,} total")
-    thr_label = "θ=2.5σ" if mode == "graded" else "θ=1.5σ"
-    print(f"  Fire rate (encoder, {thr_label}): {r['fire_rate_enc']*100:.2f}%")
-    print(f"  History buffer: {r['total_hist_mb']:.2f} MB  [{r['mem_label']} access, {model.history_sram_pj_per_word if r['hist_fits_sram'] else model.history_dram_pj_per_word:.2f} pJ/word]")
+    bin_enc_thr  = args.binary_enc_thr
+    bin_leaf_thr = args.binary_leaf
+    bin_int_thr  = args.binary_int
+
+    # Fire rates
+    rate_sources = {}
+    for mode, enc_thr, leaf_thr, int_thr in [
+        ("binary", bin_enc_thr, bin_leaf_thr, bin_int_thr),
+        ("graded", GRADED_ENC_THR, 0, 0),
+        ("float",  FLOAT_ENC_THR,  0, 0),
+    ]:
+        empirical = None
+        if args.sweep_csv and mode == "binary":
+            empirical = _empirical_rates_from_sweep(
+                args.sweep_csv, enc_thr, leaf_thr, int_thr
+            )
+        if empirical is not None:
+            rate_sources[mode] = ("empirical (sweep CSV)", empirical)
+        else:
+            theo = _theoretical_rates(mode, enc_thr, leaf_thr, int_thr)
+            rate_sources[mode] = ("theoretical (cascade)", theo)
+
+    # ── Header ───────────────────────────────────────────────────────────────
+    print("=" * 78)
+    print("§4  NC pipeline power table  (SpiNNaker 2 operating point)")
+    print("=" * 78)
+    print(f"  Model: {model}")
+    print(f"  GPU reference: {gpu.label}")
+    print(f"    File {gpu.file_duration_s:.0f} s | Runtime {gpu.runtime_s:.2f} s | "
+          f"Avg {gpu.avg_power_w:.1f} W | Duty-cycle real-time: {gpu.realtime_power_w:.2f} W")
     print()
-    print(f"  P_dyn  (dynamic):  {r['P_dyn_mw']:>8.3f} mW")
-    print(f"  P_stat (static):   {r['P_stat_mw']:>8.3f} mW")
-    print(f"  P_hist (mem):      {r['P_hist_mw']:>8.3f} mW")
-    print(f"  ─────────────────────────")
-    print(f"  P_total:           {r['P_total_mw']:>8.3f} mW  ({r['P_total_mw']/1000:.4f} W)")
-    ratio = gpu.realtime_power_w / (r['P_total_mw'] / 1000.0)
-    print(f"  GPU / neuromorphic: {ratio:.0f}×  (GPU duty-cycle power: {gpu.realtime_power_w:.2f} W)")
+    print("  Memory model notes:")
+    print("    · Access count = ring-buffer reads (= n_synapses) + writes (= n_neurons)")
+    print("      Each neuron contributes exactly one read and one write per timestep.")
+    print(f"    · SRAM: 0.25 pJ/word (lit. range 0.5–2 pJ/word at 22 nm FD-SOI)")
+    print(f"    · DRAM: 25 pJ/word (lit. range: sequential 1–5 pJ, random 10–30 pJ;")
+    print(f"      25 pJ = conservative/random-access assumption for LPDDR4)")
+    print(f"    · LPDDR4 bandwidth limit: {SPINNAKER2_LPDDR4_BW_GBS:.1f} GB/s "
+          f"(4×16-bit @ 3200 MT/s, Höppner et al. 2022 [arXiv:2103.08392])")
+    print(f"    · If required BW > {SPINNAKER2_LPDDR4_BW_GBS:.1f} GB/s, chip cannot run "
+          f"at 1× real-time → power is infeasible, not just expensive.")
+    print()
+    print("  NOTE: P_dyn is a lower bound. Fan-out correction ×B/2 ≈ ×4 applies")
+    print("        to SND internal-node spike routing (B=8 branching factor).")
     print()
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Paper placeholder summary
-# ─────────────────────────────────────────────────────────────────────────────
+    results = {}
+    for mode in ("float", "graded", "binary"):
+        src, rates = rate_sources[mode]
+        r = compute_power(mode, rates)
+        results[mode] = r
 
-rf = results["float"]
-rg = results["graded"]
-rb = results["binary"]
+        op = (f"enc={bin_enc_thr}σ K_L={bin_leaf_thr} K_I={bin_int_thr}" if mode == "binary"
+              else f"enc={GRADED_ENC_THR}σ cap={GRADED_CAP}" if mode == "graded"
+              else f"enc={FLOAT_ENC_THR}σ")
+        print(f"── Mode: {mode.upper()} ({op}) ──")
+        print(f"  Neurons: {r['N_enc']:,} encoder + {r['N_snd']:,} SND = {r['N_enc']+r['N_snd']:,} total")
+        print(f"  Fire rates ({src}):")
+        print(f"    encoder={rates['encoder']*100:.2f}%  leaf={rates['leaf']*100:.3f}%  root={rates['root']*100:.3f}%")
+        print(f"  History buffer: {r['total_hist_mb']:.2f} MB  "
+              f"({r['hist_bits']}-bit/value)  [{r['mem_label']} @ {r['hist_pj']:.2f} pJ/word]")
 
-print("=" * 72)
-print("PAPER PLACEHOLDER SUMMARY")
-print("=" * 72)
-gpu_rt = gpu.realtime_power_w
-ratio_f = gpu_rt / (rf['P_total_mw'] / 1000.0)
-ratio_g = gpu_rt / (rg['P_total_mw'] / 1000.0)
-ratio_b = gpu_rt / (rb['P_total_mw'] / 1000.0)
-print(f"  [X]  mW total   (float)  = {rf['P_total_mw']:.1f} mW")
-print(f"  [Y]  mW dynamic (float)  = {rf['P_dyn_mw']:.1f} mW")
-print(f"  [Z]  mW memory  (float)  = {rf['P_hist_mw']:.1f} mW")
-print(f"  [N]× vs GPU    (float)   = {ratio_f:.0f}×")
-print(f"  [G]  mW total   (graded) = {rg['P_total_mw']:.1f} mW")
-print(f"  [Ng]× vs GPU   (graded)  = {ratio_g:.0f}×")
-print(f"  [X'] mW total   (binary) = {rb['P_total_mw']:.1f} mW")
-print(f"  [N']× vs GPU    (binary) = {ratio_b:.0f}×")
-print()
-print(f"  GPU duty-cycle real-time power: {gpu_rt:.2f} W")
-print(f"  (GPU: {gpu.avg_power_w:.1f} W avg × {gpu.runtime_s:.1f} s / {gpu.file_duration_s:.0f} s file)")
+        bw_str = f"{r['required_bw_gbs']:.1f} GB/s"
+        if r['hist_fits_sram']:
+            bw_note = f"on-chip SRAM — bandwidth not a constraint"
+        elif r['bw_feasible']:
+            bw_note = f"< {SPINNAKER2_LPDDR4_BW_GBS:.1f} GB/s limit — feasible"
+        else:
+            bw_note = (f"⚠ EXCEEDS {SPINNAKER2_LPDDR4_BW_GBS:.1f} GB/s LPDDR4 limit  "
+                       f"→ max real-time fraction = {r['realtime_fraction']*100:.1f}%  "
+                       f"[POWER FIGURE INVALID AT 1× REAL-TIME]")
+        print(f"  Aggregate ring-buffer BW: {bw_str}  {bw_note}")
 
-# ─────────────────────────────────────────────────────────────────────────────
-# LaTeX table rows
-# ─────────────────────────────────────────────────────────────────────────────
+        print()
+        print(f"  P_dyn  (dynamic, lower bound):           {r['P_dyn_mw']:>8.3f} mW")
+        print(f"  P_stat (static leakage + SRAM state):    {r['P_stat_mw']:>8.3f} mW")
+        print(f"  P_hist (ring-buffer, corrected access):  {r['P_hist_mw']:>8.3f} mW")
+        print(f"    [old model — total_buf_words×rate]:   ({r['P_hist_old_mw']:>8.3f} mW)")
+        print(f"  ─────────────────────────────────────────────────────")
+        print(f"  P_total:                                 {r['P_total_mw']:>8.3f} mW  ({r['P_total_mw']/1000:.5f} W)")
+        ratio = gpu.realtime_power_w / (r['P_total_mw'] / 1000.0)
+        if not r['bw_feasible'] and not r['hist_fits_sram']:
+            print(f"  GPU / neuromorphic: {ratio:.0f}×  ⚠ (INVALID — BW constraint violated)")
+        else:
+            print(f"  GPU / neuromorphic: {ratio:.0f}×")
+        print()
 
-print()
-print("─" * 72)
-print("LaTeX table rows (tab:powerXX):")
-print("─" * 72)
-for mode, r in results.items():
-    gpu_rt_w = gpu.realtime_power_w
-    ratio = gpu_rt_w / (r['P_total_mw'] / 1000.0)
-    mem_note = f"{r['total_hist_mb']:.1f} MB ({r['mem_label']})"
-    print(f"  {mode.capitalize()} & "
-          f"{r['P_dyn_mw']:.1f} & {r['P_stat_mw']:.1f} & {r['P_hist_mw']:.1f} & "
-          f"{r['P_total_mw']:.1f} & {ratio:.0f} & {mem_note} \\\\")
+    # ── Paper placeholder summary ──────────────────────────────────────────
+    rf, rg, rb = results["float"], results["graded"], results["binary"]
+    gpu_rt = gpu.realtime_power_w
+    print("=" * 78)
+    print("PAPER PLACEHOLDER VALUES")
+    print("=" * 78)
+    for label, r in [("float", rf), ("graded", rg), ("binary", rb)]:
+        ratio = gpu_rt / (r["P_total_mw"] / 1000.0)
+        bw_warn = "  ⚠ BW-infeasible" if not r["bw_feasible"] and not r["hist_fits_sram"] else ""
+        print(f"  [{label}]  total={r['P_total_mw']:.1f} mW  dyn={r['P_dyn_mw']:.3f} mW  "
+              f"mem={r['P_hist_mw']:.1f} mW  ratio={ratio:.0f}×{bw_warn}")
+    print()
+    print(f"  [N×] abstract power savings (binary vs GPU): {gpu_rt / (rb['P_total_mw']/1000):.0f}×")
+    print(f"  GPU duty-cycle real-time power: {gpu_rt:.2f} W")
+    print()
+    print("  Bandwidth feasibility summary:")
+    for label, r in [("binary", rb), ("graded", rg), ("float", rf)]:
+        status = ("on-chip SRAM" if r["hist_fits_sram"]
+                  else f"DRAM {r['required_bw_gbs']:.1f}/{SPINNAKER2_LPDDR4_BW_GBS:.1f} GB/s "
+                       + ("✓" if r["bw_feasible"] else f"⚠ {r['realtime_fraction']*100:.0f}% real-time max"))
+        print(f"    {label:8s}: {r['total_hist_mb']:.1f} MB  [{status}]")
+
+    # ── LaTeX table rows ───────────────────────────────────────────────────
+    print()
+    print("─" * 78)
+    print("LaTeX table rows (tab:powerXX):")
+    print("─" * 78)
+    for mode, r in results.items():
+        ratio = gpu_rt / (r["P_total_mw"] / 1000.0)
+        bw_flag = r"$\dagger$" if not r["bw_feasible"] and not r["hist_fits_sram"] else ""
+        print(f"  {mode.capitalize():8s} & {r['P_dyn_mw']:.3f} & {r['P_stat_mw']:.3f} & "
+              f"{r['P_hist_mw']:.1f} & {r['P_total_mw']:.1f}{bw_flag} & {ratio:.0f} \\\\")
+    print()
+    print("  GPU reference row:")
+    print(f"  GPU (Heimdall) & --- & --- & --- & {gpu_rt*1000:.0f} & 1 \\\\")
+    print()
+    print("  $\\dagger$ Aggregate ring-buffer bandwidth exceeds SpiNNaker 2 LPDDR4")
+    print(f"  capacity ({SPINNAKER2_LPDDR4_BW_GBS:.1f} GB/s). Power figure is not achievable")
+    print("  at 1× real-time on this platform.")
+
+
+if __name__ == "__main__":
+    main()

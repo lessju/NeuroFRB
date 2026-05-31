@@ -123,6 +123,7 @@ def boxcar_matched_filter_dm_scaled_fast(
         noise_sigma: float | None = None,
         noise_floor: float = 0.0,
         min_smearing_factor: float = 0.0,
+        max_smearing_factor: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Matched filter where boxcar widths grow with DM, heavily optimized via Cython.
 
@@ -146,6 +147,14 @@ def boxcar_matched_filter_dm_scaled_fast(
       at least as wide as the channel's own smearing.  0.0 (default) disables the
       floor and leaves all base_widths available at every DM.  Recommended: 0.5–1.0
       for binary mode, where noise-driven narrow detections at high DM are common.
+
+    max_smearing_factor:
+      Upper bound on the boxcar width at each DM, expressed as a fraction of the
+      total band sweep delay at that DM.  Caps the maximum boxcar at
+      max_smearing_factor × sweep_samples, which is useful to suppress wide-boxcar
+      RFI artifacts that the smearing_factor-driven upper limit would otherwise
+      allow.  0.0 (default) disables the cap and leaves smearing_factor as the
+      sole upper bound.  Only has an effect when max_smearing_factor < smearing_factor.
     """
     from neurofrb.cython.matched_filters import run_matched_filter_cython
     from .instrument import K_DM
@@ -176,6 +185,8 @@ def boxcar_matched_filter_dm_scaled_fast(
         else:
             min_width = 1
 
+        if max_smearing_factor > 0.0:
+            max_width = min(max_width, max(int(max_smearing_factor * sweep_samples), max(base_widths)))
         max_width = max(max_width, min_width)  # ensure at least one valid width
         widths_for_row = sorted(
             w for w in (base_widths_set | {

@@ -220,8 +220,4 @@ __marimo__/
 
 # Specific project directories
 /.claude/
-/scripts/results/
-nc_frb_output/
 comparisons/
-heimdall_power/
-scripts/paper/*.pdf

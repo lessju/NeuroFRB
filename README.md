@@ -133,13 +133,6 @@ For trial-by-trial comparability, pass `--dm-grid-from-file <heimdall.cand>` to 
 
 ---
 
-## Documentation
-
-- [`docs/pipeline_architecture.md`](docs/pipeline_architecture.md) — full pipeline description: algorithm, multi-rate design, hardware mapping, power model, Northern Cross configuration
-- [`docs/encoding_and_binary_intermediates.md`](docs/encoding_and_binary_intermediates.md) — analysis of encoding modes, binary intermediate activations, noise cascade, operating point recommendations
-
----
-
 ## Default instrument
 
 `Instrument()` defaults to the Northern Cross (Medicina, Italy): 408 MHz centre, 16 MHz bandwidth, 1024 channels, 0.138 ms sampling. For quick tests use `Instrument(n_chan=64, t_total_ms=200)`.

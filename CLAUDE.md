@@ -61,7 +61,10 @@ filterbank [n_chan × n_t]
 | `sigproc.py` | `SigprocReader` — chunked `.fil` reader with `iter_chunks()` |
 | `encoders.py` | `delta_encode()`, `multi_rate_encode()`, `graded_encode()` |
 | `taylor.py` / `fdmt.py` | Reference implementations for comparison; `run_taylor()` / `run_fdmt()` |
-| `snd_gated.py` | Activity-gated SND variant (research direction, not used in main pipeline) |
+| `direct.py` | Brute-force direct dedispersion (ground truth reference) |
+| `synthetic.py` | Filterbank generation with injectable dispersed pulses |
+| `matched_filters.py` | Reference matched filter for cross-algorithm comparison |
+| `power.py` | `PowerModel`, `PowerTracker` — per-stage energy/memory estimation |
 
 ### The SND algorithm
 
@@ -92,6 +95,7 @@ scripts/
   filterbank/
     run_pipeline_on_fil.py   # Main entry point: .fil → .cand
     batch_run_pipeline.py    # Multiprocessing batch runner
+    parameter_sweep.py       # Sweep encoding + tree parameters
   comparisons/
     compare_pipelines.py     # SND vs Heimdall aggregate metrics
     _analysis_utils.py       # match_candidates_to_injections() (one-to-one greedy)
@@ -99,11 +103,10 @@ scripts/
     match_candidates_to_injections.py
     plot_candidates.py
   demos/
-    snd_pipeline_demo.ipynb
-    snd_scrunching_pipeline_demo.ipynb
-    run_demo.py              # End-to-end demo, all four algorithms
-    run_sensitivity_sweep.py
-    run_roc.py  run_dm_time_accuracy.py  run_rfi_sweep.py  ...
+    run_demo.py                        # End-to-end demo, all four algorithms
+    snd_scrunching_pipeline_demo.ipynb # Multi-rate pipeline walkthrough
+    plot_sdg_resource_scaling.py       # Neuron/synapse count scaling plots
+  paper/                               # Figure/table generation scripts
 ```
 
 ### Hardware resource model

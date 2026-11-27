@@ -34,7 +34,7 @@ from _analysis_utils import (
     load_injections_csv,
     match_candidates_to_injections,
 )
-from neurofrb import read_candidates_cand_format
+from neurofrb import Instrument, read_candidates_cand_format
 
 _COLORS = {"snd": "tab:green", "heimdall": "tab:red"}
 
@@ -194,18 +194,22 @@ def _plot_comparison(subdir: Path, injections: list, sdg_res: dict,
     plt.close(fig)
 
 
-def process_subdir(subdir: Path, dm_tol_pct: float, time_tol_ms: float,
-                   force: bool) -> bool:
+def process_subdir(subdir: Path, instrument, dm_floor: float, t_floor_ms: float,
+                   force: bool, make_plot: bool = True) -> bool:
     out_json = subdir / "comparison.json"
     if out_json.exists() and not force:
         return False  # already done
 
+    # SND candidate file: newer runs use snd_candidates.cand, older float
+    # runs use sdg_candidates.cand — accept either.
     sdg_path = subdir / "snd_candidates.cand"
+    if not sdg_path.exists():
+        sdg_path = subdir / "sdg_candidates.cand"
     inj_path = _find_file(subdir, "*_inj_params.csv")
     heim_path = _find_file(subdir, "*_all_candidates*")
 
     if not sdg_path.exists():
-        print(f"  skip {subdir.name}: snd_candidates.cand missing")
+        print(f"  skip {subdir.name}: snd/sdg_candidates.cand missing")
         return False
     if inj_path is None:
         print(f"  skip {subdir.name}: *_inj_params.csv missing")
@@ -217,20 +221,25 @@ def process_subdir(subdir: Path, dm_tol_pct: float, time_tol_ms: float,
         return False
 
     sdg_cands = read_candidates_cand_format(str(sdg_path))
-    sdg_match = match_candidates_to_injections(sdg_cands, injections, dm_tol_pct, time_tol_ms)
+    sdg_match = match_candidates_to_injections(
+        sdg_cands, injections, instrument=instrument,
+        dm_floor=dm_floor, t_floor_ms=t_floor_ms)
     sdg_ser = _serialise_result(sdg_match, len(sdg_cands))
 
     heim_ser = None
     if heim_path is not None:
         heim_cands = load_heimdall_candidates_csv(heim_path)
-        heim_match = match_candidates_to_injections(heim_cands, injections, dm_tol_pct, time_tol_ms)
+        heim_match = match_candidates_to_injections(
+            heim_cands, injections, instrument=instrument,
+            dm_floor=dm_floor, t_floor_ms=t_floor_ms)
         heim_ser = _serialise_result(heim_match, len(heim_cands))
 
     result = {
         "subdir": subdir.name,
         "n_injections": len(injections),
-        "dm_tol_pct": dm_tol_pct,
-        "time_tol_ms": time_tol_ms,
+        "match_criterion": "relative",
+        "dm_floor_pc_cm3": dm_floor,
+        "t_floor_ms": t_floor_ms,
         "snd": sdg_ser,
         "heimdall": heim_ser,
     }
@@ -238,7 +247,8 @@ def process_subdir(subdir: Path, dm_tol_pct: float, time_tol_ms: float,
     with open(out_json, "w") as fh:
         json.dump(result, fh, indent=2)
 
-    _plot_comparison(subdir, injections, sdg_ser, heim_ser, subdir / "comparison.png")
+    if make_plot:
+        _plot_comparison(subdir, injections, sdg_ser, heim_ser, subdir / "comparison.png")
 
     tp_sdg = sdg_ser["n_tp"]
     tp_h = heim_ser["n_tp"] if heim_ser else "—"
@@ -260,12 +270,16 @@ def main() -> None:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("output_dir",
                         help="batch_run_pipeline output directory")
-    parser.add_argument("--dm-tol", type=float, default=50.0,
-                        help="DM match tolerance in pc/cm³ (default: %(default)s)")
-    parser.add_argument("--time-tol-ms", type=float, default=200.0,
-                        help="Time match tolerance in ms (default: %(default)s)")
+    parser.add_argument("--dm-floor", type=float, default=10.0,
+                        help="DM-tolerance floor in pc/cm³ for the relative "
+                             "match criterion (default: %(default)s)")
+    parser.add_argument("--t-floor-ms", type=float, default=25.0,
+                        help="Time-tolerance floor in ms for the relative "
+                             "match criterion (default: %(default)s)")
     parser.add_argument("--force", action="store_true",
                         help="Reprocess subdirs that already have comparison.json")
+    parser.add_argument("--no-plot", action="store_true",
+                        help="Skip per-file comparison.png (faster bulk re-match)")
     args = parser.parse_args()
 
     out_root = Path(args.output_dir)
@@ -278,10 +292,14 @@ def main() -> None:
         print(f"No subdirectories found in {out_root}", file=sys.stderr)
         sys.exit(1)
 
+    instrument = Instrument()  # Northern Cross default
     print(f"Found {len(subdirs)} subdirectory/ies in {out_root}")
+    print(f"Match criterion: relative  (ΔDM ≤ max({args.dm_floor}, W_eff/κ) pc/cm³, "
+          f"Δt ≤ max(0.5·W_eff, {args.t_floor_ms} ms))")
     n_done = 0
     for sub in subdirs:
-        if process_subdir(sub, args.dm_tol, args.time_tol_ms, args.force):
+        if process_subdir(sub, instrument, args.dm_floor, args.t_floor_ms,
+                          args.force, make_plot=not args.no_plot):
             n_done += 1
 
     print(f"\nProcessed {n_done} file(s). Run aggregate_comparisons.py for global plots.")

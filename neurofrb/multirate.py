@@ -59,6 +59,69 @@ def _bits_to_hw_bytes(n_bits: int) -> float:
     return math.ceil(n_bits / 8)
 
 
+def per_level_integer_bits(plan: "SNDPlan") -> list[int]:
+    """Hardware-natural history-buffer bit widths for a delta-encoded SND tree.
+
+    Since the delta encoder outputs binary {0, 1} per channel, partial sums at
+    each tree level are bounded integers.  Returns the minimum hardware-natural
+    storage width (in bits) per level (index 0 = leaf output, index n-1 = root
+    output).  Storing these instead of float32 is lossless: the same integer
+    values are produced regardless.
+
+    For the NC pipeline (C=4, B=8, 1024 channels):
+      level 0 max sum = 4   → 3 bits → 4-bit hw
+      level 1 max sum = 32  → 6 bits → 8-bit hw
+      level 2 max sum = 256 → 9 bits → 16-bit hw
+      level 3 max sum = 1024 → 11 bits → 16-bit hw
+    """
+    result = []
+    max_sum = max(n["chan_end"] - n["chan_start"] for n in plan.levels[0])
+    for level_idx, level in enumerate(plan.levels):
+        if level_idx > 0:
+            max_fanin = 0
+            for n in level:
+                ct = n.get("combine_table")
+                if ct:
+                    entry = next(iter(ct.values()), None)
+                    if entry is not None:
+                        max_fanin = max(max_fanin, len(entry[0]))
+            max_sum *= max_fanin
+        n_bits = math.ceil(math.log2(max_sum + 1))
+        hw_bits = (_round_to_hw_bits(n_bits) if n_bits <= 8
+                   else math.ceil(n_bits / 8) * 8)
+        result.append(hw_bits)
+    return result
+
+
+def _per_level_counts(plan: "SNDPlan") -> tuple[list[int], list[int]]:
+    """Per-level (neuron-instance count, synapse count) for a SND tree.
+
+    Returns (neuron_counts, synapse_counts), each a list of length n_levels.
+
+    neuron_counts[l]  = number of (node × DM-trial) pairs at level l.
+    synapse_counts[l] = number of ring-buffer reads performed by neurons at
+                        level l (each reads from level l-1, or the encoder
+                        ring buffer for l=0).
+    """
+    neuron_counts = [sum(len(n["configs"]) for n in level) for level in plan.levels]
+    synapse_counts: list[int] = []
+    # Level 0: each leaf cluster reads cluster_width encoder entries per DM trial.
+    synapse_counts.append(sum(
+        (n["chan_end"] - n["chan_start"]) * len(n["configs"])
+        for n in plan.levels[0]
+    ))
+    for level in plan.levels[1:]:
+        total = 0
+        for n in level:
+            ct = n.get("combine_table")
+            if ct:
+                entry = next(iter(ct.values()), None)
+                arity = len(entry[0]) if entry is not None else 0
+                total += arity * len(ct)
+        synapse_counts.append(total)
+    return neuron_counts, synapse_counts
+
+
 def snd_synapse_bytes(
     max_delay: int,
     routing_key_bytes: int = 4,
@@ -194,6 +257,7 @@ def history_buffer_bytes(
     n_chan: int,
     output_bits: int = 16,
     input_bits: int = 8,
+    per_level_output_bits: "list[int] | None" = None,
 ) -> tuple[int, int, int]:
     """Total history buffer memory for a pipelined SND tree.
 
@@ -206,9 +270,13 @@ def history_buffer_bytes(
         1  for binary mode (1-bit packed; byte-rounded per ring buffer).
         N  for graded mode where N = _round_to_hw_bits(ceil(log2(graded_cap+1))):
            cap ≤ 15 → 4 bits; cap ≤ 127 → 8 bits.  Pass 4 for cap=15 legacy.
+        Ignored when per_level_output_bits is supplied.
     input_bits : int — bits per channel per sample in the spike ring buffer.
         1 = bit-packed (default; encoder output is always 0/1, so 8 spikes per byte).
         8 = byte-aligned (conservative; 8× larger than bit-packed).
+    per_level_output_bits : list[int] | None — if provided, overrides output_bits
+        with a per-level bit width (index 0 = leaf level).  Use
+        per_level_integer_bits(plan) to generate lossless integer-optimised widths.
 
     Returns
     -------
@@ -216,13 +284,12 @@ def history_buffer_bytes(
     """
     import math
     depths, cluster_input_depth = compute_neuron_history_depths(plan)
-    # Per-config rounding: each DM config has its own independently byte-rounded
-    # ring buffer.  ceil(d * bits / 8) per config, summed across all nodes.
-    neuron_bytes = sum(
-        sum(math.ceil(int(d) * output_bits / 8) for d in node_depths)
-        for level_depths in depths
-        for node_depths in level_depths
-    )
+    neuron_bytes = 0
+    for level_idx, level_depths in enumerate(depths):
+        bits = (per_level_output_bits[level_idx]
+                if per_level_output_bits is not None else output_bits)
+        for node_depths in level_depths:
+            neuron_bytes += sum(math.ceil(int(d) * bits / 8) for d in node_depths)
     spike_bytes = math.ceil(n_chan * cluster_input_depth * input_bits / 8)
     return neuron_bytes, spike_bytes, neuron_bytes + spike_bytes
 

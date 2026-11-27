@@ -40,11 +40,55 @@ def save_injections_json(injections: list, path: str) -> None:
         json.dump([asdict(inj) for inj in injections], fh, indent=2)
 
 
+def effective_width_ms(inj, instrument) -> float:
+    """Effective pulse width at the injection DM, in ms.
+
+    Combines the intrinsic FWHM, the intra-channel dispersion smearing at the
+    injection DM, and the sampling time in quadrature.
+    """
+    from neurofrb.multirate import intra_channel_smearing_ms
+    smear = intra_channel_smearing_ms(inj.dm, instrument)
+    return float(np.sqrt(inj.width_ms ** 2 + smear ** 2 + instrument.dt_ms ** 2))
+
+
+def band_dispersion_per_dm_ms(instrument) -> float:
+    """Full-band dispersion delay per unit DM, κ, in ms per pc cm⁻³.
+
+    κ = K_DM · (1/f_bot² − 1/f_top²).  A DM error of ΔDM disperses a pulse
+    across the band by κ·ΔDM ms.
+    """
+    from neurofrb import K_DM
+    return K_DM * (1.0 / instrument.f_bot_mhz ** 2 - 1.0 / instrument.f_top_mhz ** 2)
+
+
+def match_tolerances(inj, instrument, dm_floor: float = 10.0,
+                     t_floor_ms: float = 25.0) -> tuple:
+    """Physically-motivated per-injection (DM, time) match tolerances.
+
+    DM tolerance = max(dm_floor, W_eff / κ): the DM error that disperses the
+    pulse across the band by its own effective width W_eff, floored so that
+    narrow pulses are not held to sub-DM-trial accuracy.  This is *relative*
+    (grows with pulse width), as a flat absolute tolerance is simultaneously
+    too tight for wide pulses and too loose for narrow ones.
+
+    Time tolerance = max(0.5·W_eff, t_floor_ms): half the effective width,
+    floored at the coarsest scrunch-band localisation scale.
+
+    Returns (dm_tolerance_pc_cm3, time_tolerance_ms).
+    """
+    weff = effective_width_ms(inj, instrument)
+    kappa = band_dispersion_per_dm_ms(instrument)
+    return max(dm_floor, weff / kappa), max(0.5 * weff, t_floor_ms)
+
+
 def match_candidates_to_injections(
     candidates: list,
     injections: list,
     dm_tolerance: float = 50.0,
     time_tolerance_ms: float = 200.0,
+    instrument=None,
+    dm_floor: float = 10.0,
+    t_floor_ms: float = 25.0,
 ) -> dict:
     """Match candidates to injections with one-to-one greedy assignment.
 
@@ -52,7 +96,15 @@ def match_candidates_to_injections(
     within tolerance).  Each candidate is a TP if it claims an injection,
     otherwise a FP.  This ensures len(true_positives) <= len(injections).
 
-    DM tolerance is absolute (pc/cm³).  Time tolerance is in ms.
+    Matching criterion:
+      * If ``instrument`` is given (the default analysis path), a
+        physically-motivated *relative* tolerance is used per injection,
+        ``match_tolerances(inj, instrument, dm_floor, t_floor_ms)`` — the DM
+        tolerance scales with the pulse's effective width (floored at
+        ``dm_floor`` pc cm⁻³) and the time window is half the effective width
+        (floored at ``t_floor_ms``).
+      * If ``instrument`` is None, the legacy fixed scalar tolerances
+        ``dm_tolerance`` (pc cm⁻³) and ``time_tolerance_ms`` are used.
 
     Returns dict with:
         'true_positives': list of (candidate, matched_injection) pairs,
@@ -65,13 +117,21 @@ def match_candidates_to_injections(
         'fp_count': number of false positives
         'fp_per_injection': fp_count / max(1, len(injections))
     """
+    # Per-injection tolerances (precomputed once, not per candidate).
+    if instrument is not None:
+        inj_tol = [match_tolerances(inj, instrument, dm_floor, t_floor_ms)
+                   for inj in injections]
+    else:
+        inj_tol = [(dm_tolerance, time_tolerance_ms)] * len(injections)
+
     # Build all valid (candidate_idx, injection_idx, dm_err) triples within tolerance.
     valid = []
     for ci, c in enumerate(candidates):
         for ii, inj in enumerate(injections):
+            dm_tol, t_tol = inj_tol[ii]
             dm_err = abs(c.dm - inj.dm)
             t_err_ms = abs(c.time_s - inj.t0_s) * 1000.0
-            if dm_err <= dm_tolerance and t_err_ms <= time_tolerance_ms:
+            if dm_err <= dm_tol and t_err_ms <= t_tol:
                 valid.append((ci, ii, dm_err))
 
     # Greedy one-to-one assignment: prefer highest-SNR candidate per injection.

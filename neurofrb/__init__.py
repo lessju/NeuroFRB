@@ -67,6 +67,8 @@ from .multirate import (
     intra_channel_smearing_ms,
     compute_neuron_history_depths,
     history_buffer_bytes,
+    per_level_integer_bits,
+    _per_level_counts,
     snd_neuron_state_bytes,
     snd_synapse_bytes,
     merge_multiband_candidates,

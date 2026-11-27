@@ -67,10 +67,8 @@ VIABLE = {
 FAIL_KEYS = [(2, 3), (3, 2), (4, 2)]   # measured S/N = 0 at all W_S
 
 REF = {
-    "graded": dict(snr=[4.9, 3.9, 3.8, 3.6], color="#ff7f0e", marker="P",
-                   label=r"Graded ($\theta{=}0.75\sigma$)", ls="--"),
-    "float":  dict(snr=[9.0, 3.6, 3.6, 3.9], color="#2ca02c", marker="P",
-                   label=r"Float ($\theta{=}1.5\sigma$)", ls="--"),
+    "exact":  dict(snr=[9.0, 3.6, 3.6, 3.9], color="#2ca02c", marker="P",
+                   label=r"Exact ($\theta{=}1.5\sigma$)", ls="--"),
 }
 
 # ─────────────────────────────────────────────────────────────────────────────

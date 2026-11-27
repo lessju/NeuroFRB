@@ -51,7 +51,7 @@ def load_completeness(data_dir, snd_key):
                 n_files=len(paths), n_tp=tps, n_total=total)
 
 print("Loading validation runs…")
-r_float  = load_completeness(args.float_dir,  "sdg")
+r_float  = load_completeness(args.float_dir,  "snd")
 r_graded = load_completeness(args.graded_dir, "snd")
 r_binary = load_completeness(args.binary_dir, "snd")
 

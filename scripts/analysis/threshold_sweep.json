@@ -1,0 +1,52 @@
+{
+  "5.0": {
+    "n_files": 950,
+    "completeness": 54.534412955465584,
+    "fp_mean": 992.2031578947368,
+    "fp_median": 990.0,
+    "fp_total": 942593,
+    "h_completeness": 98.8744939271255,
+    "h_fp_mean": 77.19368421052631,
+    "h_fp_total": 73334
+  },
+  "6.0": {
+    "n_files": 950,
+    "completeness": 53.19838056680162,
+    "fp_mean": 584.6621052631579,
+    "fp_median": 579.0,
+    "fp_total": 555429,
+    "h_completeness": 98.8744939271255,
+    "h_fp_mean": 77.19368421052631,
+    "h_fp_total": 73334
+  },
+  "7.0": {
+    "n_files": 950,
+    "completeness": 55.74089068825911,
+    "fp_mean": 79.09789473684211,
+    "fp_median": 69.0,
+    "fp_total": 75143,
+    "h_completeness": 98.8744939271255,
+    "h_fp_mean": 77.19368421052631,
+    "h_fp_total": 73334
+  },
+  "8.0": {
+    "n_files": 950,
+    "completeness": 41.611336032388664,
+    "fp_mean": 9.198947368421052,
+    "fp_median": 3.0,
+    "fp_total": 8739,
+    "h_completeness": 98.8744939271255,
+    "h_fp_mean": 77.19368421052631,
+    "h_fp_total": 73334
+  },
+  "9.0": {
+    "n_files": 950,
+    "completeness": 35.48987854251012,
+    "fp_mean": 4.956842105263158,
+    "fp_median": 1.0,
+    "fp_total": 4709,
+    "h_completeness": 98.8744939271255,
+    "h_fp_mean": 77.19368421052631,
+    "h_fp_total": 73334
+  }
+}

@@ -104,7 +104,7 @@ def load_mode(data_dir, snd_key):
 
 
 print("Loading float …",  flush=True)
-m_float  = load_mode(args.float_dir,  "sdg")
+m_float  = load_mode(args.float_dir,  "snd")
 print("Loading binary …", flush=True)
 m_binary = load_mode(args.binary_dir, "snd")
 print("Loading graded …", flush=True)
@@ -116,7 +116,7 @@ if m_binary is None: sys.exit(f"No comparison.json under {args.binary_dir!r}")
 
 # graded_ok = (m_graded is not None and
 #              m_graded["n_files"] >= 0.5 * m_float["n_files"])
-graded_ok = m_graded is not None
+graded_ok = False  # graded mode retired; exact (full-precision) and binary only
 print(f"Graded: {m_graded['n_files'] if m_graded else 0} / {m_float['n_files']} files"
       f"  ({'ok' if graded_ok else 'pending'})")
 
@@ -176,7 +176,7 @@ def residual_profile(inj_dm, dm_err, bins):
 # Console summary
 # ─────────────────────────────────────────────────────────────────────────────
 
-for label, m in [("Float", m_float), ("Binary", m_binary), ("Graded", m_graded)]:
+for label, m in [("Exact", m_float), ("Binary", m_binary)]:
     if m is None:
         print(f"\n{label}: no data"); continue
     n = len(m["inj_dm"]); nd = int(m["detected"].sum())
@@ -252,7 +252,7 @@ if graded_ok:
 
 fp_groups = [
     ("Heimdall", m_float["heim_fp_per_file"], C_HEIMDALL),
-    ("float",    m_float["fp_per_file"],       C_FLOAT),
+    ("exact",    m_float["fp_per_file"],       C_FLOAT),
     ("binary",   m_binary["fp_per_file"],      C_BINARY),
 ]
 if graded_ok:
@@ -298,12 +298,12 @@ def _band_lines(ax):
 # ── (a) Completeness vs S/N ────────────────────────────────────────────────
 
 _plot_mode(ax_snr, snr_cen, comp_h_snr, err_h_snr, C_HEIMDALL, "D", "Heimdall")
-_plot_mode(ax_snr, snr_cen, comp_f_snr, err_f_snr, C_FLOAT,    "o", "SND float")
+_plot_mode(ax_snr, snr_cen, comp_f_snr, err_f_snr, C_FLOAT,    "o", "SND exact")
 if graded_ok:
     _plot_mode(ax_snr, snr_cen, comp_g_snr, err_g_snr, C_GRADED, "^", "SND graded")
 _plot_mode(ax_snr, snr_cen, comp_b_snr, err_b_snr, C_BINARY,   "s", "SND binary")
 
-_comp_axes(ax_snr, "Injected S/N", "(a) Completeness vs S/N")
+_comp_axes(ax_snr, "Injected S/N", "(a)")
 ax_snr.set_xlim(3, 13)
 ax_snr.legend(loc="lower right", framealpha=0.88)
 
@@ -311,7 +311,7 @@ ax_snr.legend(loc="lower right", framealpha=0.88)
 # ── (b) Completeness vs pulse width ────────────────────────────────────────
 
 _plot_mode(ax_w, w_cen, comp_h_w, err_h_w, C_HEIMDALL, "D", "Heimdall")
-_plot_mode(ax_w, w_cen, comp_f_w, err_f_w, C_FLOAT,    "o", "SND float")
+_plot_mode(ax_w, w_cen, comp_f_w, err_f_w, C_FLOAT,    "o", "SND exact")
 if graded_ok:
     _plot_mode(ax_w, w_cen, comp_g_w, err_g_w, C_GRADED, "^", "SND graded")
 _plot_mode(ax_w, w_cen, comp_b_w, err_b_w, C_BINARY,   "s", "SND binary")
@@ -320,7 +320,7 @@ ax_w.axvline(16, color="#999", lw=0.9, ls="--", alpha=0.7, zorder=0)
 ax_w.text(18, 0.03, "encoder\nfloor", color="#777",
           fontsize=6.5, va="bottom", ha="left")
 
-_comp_axes(ax_w, "Injected width (ms)", "(b) Completeness vs width", xlog=True)
+_comp_axes(ax_w, "Injected width (ms)", "(b)", xlog=True)
 ax_w.set_xlim(0.4, 150)
 ax_w.xaxis.set_major_formatter(ticker.LogFormatterMathtext())
 
@@ -328,13 +328,13 @@ ax_w.xaxis.set_major_formatter(ticker.LogFormatterMathtext())
 # ── (c) Completeness vs DM ─────────────────────────────────────────────────
 
 _plot_mode(ax_dm, dm_cen, comp_h_dm, err_h_dm, C_HEIMDALL, "D", "Heimdall")
-_plot_mode(ax_dm, dm_cen, comp_f_dm, err_f_dm, C_FLOAT,    "o", "SND float")
+_plot_mode(ax_dm, dm_cen, comp_f_dm, err_f_dm, C_FLOAT,    "o", "SND exact")
 if graded_ok:
     _plot_mode(ax_dm, dm_cen, comp_g_dm, err_g_dm, C_GRADED, "^", "SND graded")
 _plot_mode(ax_dm, dm_cen, comp_b_dm, err_b_dm, C_BINARY,   "s", "SND binary")
 
 _band_lines(ax_dm)
-_comp_axes(ax_dm, r"Injected DM (pc cm$^{-3}$)", "(c) Completeness vs DM", xlog=True)
+_comp_axes(ax_dm, r"Injected DM (pc cm$^{-3}$)", "(c)", xlog=True)
 ax_dm.set_xlim(20, 3000)
 ax_dm.xaxis.set_major_formatter(ticker.LogFormatterMathtext())
 
@@ -370,7 +370,7 @@ ax_hmap.axvline(16, color="w", lw=1.0, ls="--", alpha=0.7)
 ax_hmap.set_xscale("log")
 ax_hmap.set_xlabel("Injected width (ms)")
 ax_hmap.set_ylabel("Injected S/N")
-ax_hmap.set_title("(d) Binary: S/N × width sensitivity", loc="left", fontsize=9)
+ax_hmap.set_title("(d)", loc="left", fontsize=9)
 ax_hmap.xaxis.set_major_formatter(ticker.LogFormatterMathtext())
 ax_hmap.set_xlim(WIDTH_BINS_2D[0], WIDTH_BINS_2D[-1])
 ax_hmap.set_ylim(SNR_BINS_2D[0],   SNR_BINS_2D[-1])
@@ -379,7 +379,7 @@ ax_hmap.set_ylim(SNR_BINS_2D[0],   SNR_BINS_2D[-1])
 # ── (e) DM recovery residuals ──────────────────────────────────────────────
 
 res_modes = [
-    (med_f, lo_f, hi_f, C_FLOAT,  "float",  "o"),
+    (med_f, lo_f, hi_f, C_FLOAT,  "exact",  "o"),
     (med_b, lo_b, hi_b, C_BINARY, "binary", "s"),
 ]
 if graded_ok:
@@ -399,7 +399,7 @@ for x in BAND_DMS:
 ax_res.set_xscale("log")
 ax_res.set_xlabel(r"Injected DM (pc cm$^{-3}$)")
 ax_res.set_ylabel(r"$\Delta$DM / DM (%)")
-ax_res.set_title("(e) DM recovery accuracy", loc="left", fontsize=9)
+ax_res.set_title("(e)", loc="left", fontsize=9)
 ax_res.xaxis.set_major_formatter(ticker.LogFormatterMathtext())
 ax_res.set_xlim(20, 3000)
 ax_res.set_ylim(-5, 5)
@@ -437,7 +437,7 @@ ax_fp.set_yscale("log")
 ax_fp.set_xticks(pos)
 ax_fp.set_xticklabels(names, fontsize=8)
 ax_fp.set_ylabel("False positives per file")
-ax_fp.set_title("(f) False-positive rate", loc="left", fontsize=9)
+ax_fp.set_title("(f)", loc="left", fontsize=9)
 ax_fp.yaxis.set_major_formatter(ticker.ScalarFormatter())
 ax_fp.grid(axis="y", lw=0.3, alpha=0.35, which="both")
 

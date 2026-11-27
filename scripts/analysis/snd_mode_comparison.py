@@ -83,8 +83,8 @@ dm_idx = int(np.argmin(np.abs(dm_grid - DM_TRUE)))
 
 MODES = [
     dict(
-        label       = "Float (Mode C)",
-        title       = r"Float  ($\theta = 1.5\sigma$)",
+        label       = "Exact",
+        title       = r"Exact  ($\theta = 1.5\sigma$)",
         theta       = 1.5,
         leaf_thr    = 0,
         int_thr     = 0,
@@ -92,22 +92,13 @@ MODES = [
         noise_floor = 0.0,
     ),
     dict(
-        label       = "Graded (Mode B)",
-        title       = r"Graded  ($\theta = 0.75\sigma$, cap=255)",
-        theta       = 0.75,
-        leaf_thr    = 0,
-        int_thr     = 0,
-        graded_cap  = 255,
-        noise_floor = 0.0,
-    ),
-    dict(
-        label       = "Binary (Mode A)",
+        label       = "Binary",
         title       = r"Binary  ($K_L{=}2$, $K_I{=}2$, $\theta = 1.5\sigma$)",
         theta       = 1.5,
         leaf_thr    = 2,
         int_thr     = 2,
         graded_cap  = 0,
-        noise_floor = 0.15,
+        noise_floor = 0.20,
     ),
 ]
 
@@ -201,7 +192,7 @@ dm_window = 80
 lo = max(0,            dm_idx - dm_window)
 hi = min(len(dm_grid), dm_idx + dm_window)
 
-fig, axes = plt.subplots(2, 3, figsize=(6.97, 4.6), constrained_layout=True)
+fig, axes = plt.subplots(2, 2, figsize=(5.0, 4.6), constrained_layout=True)
 
 for col, (mode, snr_plane, ps) in enumerate(zip(MODES, snr_planes, peak_snrs)):
     sub = np.nan_to_num(snr_plane[lo:hi, t_lo:t_hi], nan=0.0)
@@ -217,7 +208,9 @@ for col, (mode, snr_plane, ps) in enumerate(zip(MODES, snr_planes, peak_snrs)):
     )
     ax.axhline(DM_TRUE,   color="white", lw=0.8, ls="--", alpha=0.9)
     ax.axvline(T_PEAK_MS, color="white", lw=0.8, ls=":",  alpha=0.9)
-    ax.set_title(mode["title"])
+    ax.text(0.04, 0.93, f"({chr(97 + col)})", transform=ax.transAxes,
+            color="white", fontsize=11, fontweight="bold", va="top",
+            bbox=dict(facecolor="black", alpha=0.45, pad=1.2, edgecolor="none"))
     ax.set_xlabel(r"Time (ms)")
     ax.set_ylabel(r"DM (pc cm$^{-3}$)")
     ax.xaxis.set_minor_locator(AutoMinorLocator())
@@ -234,7 +227,9 @@ for col, (mode, snr_plane, ps) in enumerate(zip(MODES, snr_planes, peak_snrs)):
     ax2.axvline(T_PEAK_MS, color="#c0392b", lw=0.9, ls="--")
     ax2.set_xlabel(r"Time (ms)")
     ax2.set_ylabel("S/N")
-    ax2.set_title(f"Peak S/N = {ps:.1f}")
+    ax2.text(0.04, 0.93, f"({chr(99 + col)})", transform=ax2.transAxes,
+             fontsize=11, fontweight="bold", va="top",
+             bbox=dict(facecolor="white", alpha=0.7, pad=1.2, edgecolor="none"))
     ax2.xaxis.set_minor_locator(AutoMinorLocator())
     ax2.yaxis.set_minor_locator(AutoMinorLocator())
 

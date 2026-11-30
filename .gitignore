@@ -221,3 +221,7 @@ __marimo__/
 # Specific project directories
 /.claude/
 comparisons/
+
+# Paper manuscript and submission package (kept local, not in the public repo)
+paper/
+to_submit/
